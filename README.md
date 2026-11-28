@@ -48,7 +48,7 @@ launchd  →  cameras/robots/<profile>/config<X>.sh  →  python3 __init__.py --
  (plist)      (while-true wrapper, re-enumerates USB)         (the actual pipeline)
 ```
 
-Four consequences that catch people out:
+Five consequences that catch people out:
 
 - **The launchd PID is the shell wrapper, not Python.** The wrapper restarts Python in a `while true`
   loop, so launchd can report a service as running while Python crash-loops.
@@ -59,6 +59,13 @@ Four consequences that catch people out:
   goes through `exit_for_restart()` in `pipeline/Capture.py`, which arms `SIGALRM` first. When it
   fires, the error log shows the wrapper's `Alarm clock: 14` line. That means the camera was not
   answering, not that Northstar crashed.
+- **A frame that raises is skipped; a worker that dies restarts the instance.** The AprilTag and
+  object detection pipelines each run in a worker thread. An exception while processing a frame is
+  logged and that frame dropped, so the pipeline keeps running and its FPS shows how many frames
+  fail. The error log gets the first traceback, then at most one every 5 s with a count of the
+  frames skipped since. If a worker thread still dies, the main loop logs `The <pipeline> worker has
+  stopped; restarting` and exits through `exit_for_restart()`. Before, a dead worker left the process
+  running but publishing nothing for that pipeline.
 - **stdout and stderr go to `logs/config<X>Out.log` and `logs/config<X>Error.log`**, appended
   indefinitely with no rotation. **Both are timestamped** — stdout by Python's own prints, stderr by a
   wrapper in `config*.sh`, because OpenCV, Pylon and tracebacks write bare lines. Since launchd never
@@ -375,6 +382,22 @@ publishes per-camera status under `/AdvantageKit/Vision/<location>/` and
 `/AdvantageKit/RealOutputs/Vision/<location>/`.
 
 `device_id` is `northstar_<camera location>`; 3061-lib uses the bare location.
+
+**`tag_layout`** is the AprilTag field layout as WPILib JSON, which 3061-lib sends unchanged from
+`src/main/deploy/apriltags/`. Northstar reads the tag list from `field-tags`, the name WPILib uses
+from 2027, or from `tags` in older layouts, so robots on either version of 3061-lib work. It parses
+the layout when the string changes, not every frame, and logs `Loaded tag layout with N tags`. A
+layout that is missing, is not valid JSON, has neither list, or has a malformed tag gets one log
+line saying so and is treated as no layout. AprilTag detection and `fps_apriltags` carry on, but no
+camera poses are published until the robot sends a usable layout.
+
+**Published camera poses are in the field frame of the layout the robot sends.** Northstar computes
+every field pose from the tag poses in that layout and has no field frame of its own. Through 2026
+the origin is a corner of the field on the blue alliance wall. From 2027, WPILib puts the origin at
+the center of the field, with +X toward the blue alliance wall
+([allwpilib #9590](https://github.com/wpilibsuite/allwpilib/pull/9590)), so x runs from −L/2 to
+L/2 for a field of length L. Northstar needs no change for this: its poses follow whichever layout
+3061-lib sends.
 
 The complete key list, with measured behaviour and the traps (counters that are *absent* rather than
 zero, booleans that oscillate at frame rate, arrays that count different things), is in

@@ -7,10 +7,11 @@
 
 import re
 from dataclasses import dataclass
-from typing import Tuple, Union
+from typing import Dict, Tuple, Union
 
 import numpy
 import numpy.typing
+from wpimath.geometry import Pose3d
 
 
 def sanitize_camera_id(camera_id: str) -> str:
@@ -133,7 +134,8 @@ class RemoteConfig:
     camera_balance_red: float = 1
     camera_balance_blue: float = 1
     fiducial_size_m: float = 0
-    tag_layout: any = None
+    # Field pose of each tag by ID, parsed by NTConfigSource. None means no usable layout.
+    tag_layout: Union[None, Dict[int, Pose3d]] = None
     is_recording: bool = False
     timestamp: int = 0
     throttle_fps: float = 0.0

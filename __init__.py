@@ -56,6 +56,10 @@ if __name__ == "__main__":
     calibration_session = CalibrationSession()
     calibration_session_server: Union[StreamServer, None] = None
 
+    # Pipeline worker threads, checked on every loop so that one that dies
+    # restarts the instance instead of silently stopping its pipeline
+    workers: List[Tuple[str, threading.Thread]] = []
+
     if config.local_config.apriltags_enable:
         apriltag_worker_in = queue.Queue(maxsize=1)
         apriltag_worker_out = queue.Queue(maxsize=1)
@@ -65,6 +69,7 @@ if __name__ == "__main__":
             daemon=True,
         )
         apriltag_worker.start()
+        workers.append(("AprilTag", apriltag_worker))
 
     if config.local_config.objdetect_enable:
         objdetect_worker_in = queue.Queue(maxsize=1)
@@ -75,6 +80,7 @@ if __name__ == "__main__":
             daemon=True,
         )
         objdetect_worker.start()
+        workers.append(("object detection", objdetect_worker))
 
     ntcore.NetworkTableInstance.getDefault().setServer(config.local_config.server_ip)
     ntcore.NetworkTableInstance.getDefault().startClient4(config.local_config.device_id)
@@ -134,6 +140,15 @@ if __name__ == "__main__":
         timestamp = ntcore._now() / 1000000.0
         # get a time string with current date and time with seconds
         timeString = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(timestamp))
+
+        # A dead worker stops its pipeline while this loop carries on, so the
+        # instance would look alive but publish nothing. The worker skips frames
+        # that fail, so this is a fault outside a frame, such as its setup, and
+        # its traceback is in the error log. Restart, like other faults.
+        for worker_name, worker in workers:
+            if not worker.is_alive():
+                print(timeString, f"The {worker_name} worker has stopped; restarting")
+                exit_for_restart(getattr(capture, "_camera", None))
 
         if config.local_config.powermetrics_enable:
             # Check power metrics from background thread

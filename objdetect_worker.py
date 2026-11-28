@@ -12,6 +12,7 @@ import cv2
 from config.config import ConfigStore
 from output.overlay_util import overlay_obj_detect_observation
 from output.StreamServer import MjpegServer
+from pipeline.frame_errors import FrameErrorLog
 from pipeline.ObjectDetector import CoreMLObjectDetector
 from vision_types import ObjDetectObservation
 
@@ -25,16 +26,23 @@ def objdetect_worker(
     stream_server = MjpegServer()
     stream_server.start(server_port)
 
+    frame_errors = FrameErrorLog("object detection")
+
     while True:
         sample = q_in.get()
-        timestamp: float = sample[0]
-        image: cv2.Mat = sample[1]
-        config: ConfigStore = sample[2]
+        # Skip a frame that fails rather than letting the exception end this
+        # thread: the main loop cannot tell, and the pipeline would go silent.
+        try:
+            timestamp: float = sample[0]
+            image: cv2.Mat = sample[1]
+            config: ConfigStore = sample[2]
 
-        observations = object_detector.detect(image, config)
+            observations = object_detector.detect(image, config)
 
-        q_out.put((timestamp, observations))
-        if stream_server.get_client_count() > 0:
-            image = image.copy()
-            [overlay_obj_detect_observation(image, x) for x in observations]
-            stream_server.set_frame(image)
+            q_out.put((timestamp, observations))
+            if stream_server.get_client_count() > 0:
+                image = image.copy()
+                [overlay_obj_detect_observation(image, x) for x in observations]
+                stream_server.set_frame(image)
+        except Exception:
+            frame_errors.log_exception()
