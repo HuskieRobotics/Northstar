@@ -58,13 +58,24 @@ That gives **six USB 3 ports** for 4–5 cameras. The back USB 2.0 port is not f
 **How it compares with the M4 Mac mini.** In total CPU throughput, the 225H should be roughly in the
 same class as the base M4 (4 P + 6 E cores). Each P-core is somewhat slower than an M4 P-core, but
 there are more cores. That's an estimate from specs, not a benchmark; [Phase 10](#phase-10--acceptance-tests)
-measures it. For reference, measured on the Mac during a match with recording off:
+measures it. For reference, measured on the Mac:
 
-| Detector | CPU used by 4 camera processes | Mac CPU busy |
-| --- | --- | --- |
-| Generic OpenCV `ArucoFiducialDetector` | ~630 % | ~65 % |
-| `aruco_max` with the Metal threshold | ~171 % | ~22 % |
-| `aruco_max` CPU-only (what the NUC will run) | **not yet measured**; see [Phase 0](#phase-0--before-you-start) | |
+| Detector | Camera processes | CPU used by the camera processes | Per camera | Mac CPU busy |
+| --- | --- | --- | --- | --- |
+| Generic OpenCV `ArucoFiducialDetector` | 4 | ~630 % | ~158 % | ~65 % |
+| `aruco_max` with the Metal threshold | 4 | ~171 % | ~43 % | ~22 % |
+| `aruco_max` CPU-only (what the NUC will run) | 3 (BCL not connected) | ~194 % | ~65 % | ~25 % |
+
+The first two rows were measured during a match with recording off. The CPU-only row was measured on
+the field on 2026-12-02, outside a match. Every instance logged `aruco_max adaptive threshold: CPU`.
+The three cameras averaged 57 %, 66 % and 71 %.
+
+**Result: the CPU-only path is fast enough, so the NUC doesn't need a GPU threshold.** About 80 % of
+the gain over generic OpenCV comes from `aruco_max`'s leaner detection, not from Metal. With BCL
+added, four cameras should use about 260–320 %, roughly 26–32 % of the Mac. The low end assumes BCL
+costs the same as the others. The high end allows for it costing more, because it's uncropped and
+was the heaviest camera with generic OpenCV. That leaves room for recording and object detection.
+[Phase 10](#phase-10--acceptance-tests) test 2 confirms it on the NUC.
 
 ---
 
@@ -126,14 +137,10 @@ config JSON.
 
 ## Phase 0 — Before you start
 
-1. **Run the CPU-only `aruco_max` test on the Mac.** This is the most useful single number. Build
-   `aruco_max` with the CPU threshold path forced on (see the `NORTHSTAR_ARUCO_CPU` switch in
-   [4.1](#41-aruco_max-cpu-threshold-path)), run a match or a practice session with recording off, and
-   capture `top` as before.
-   - **Near the ~171 % Metal figure:** the leaner detection pipeline was most of the gain, and the NUC
-     will have plenty of headroom.
-   - **Much higher:** the GPU threshold mattered. The fallback is an OpenCL threshold on the Arc iGPU
-     (see [Open questions](#open-questions-and-risks)).
+1. ~~**Run the CPU-only `aruco_max` test on the Mac.**~~ **Done on 2026-12-02.** It used about 65 % per
+   camera, against about 43 % with Metal, so the NUC will have plenty of headroom; see the
+   [table above](#the-hardware). If you rerun it with all four cameras, use the `NORTHSTAR_ARUCO_CPU`
+   switch in [4.1](#41-aruco_max-cpu-threshold-path) and add the result to that table.
 2. **Find the original YOLO training weights** (`.pt`) for any model we might use in 2027. CoreML
    models can't be converted back usefully; OpenVINO needs the `.pt`. Check the Google Drive folder
    linked from the README.
@@ -780,8 +787,8 @@ isn't, look for a 19 V converter rated down to 6–7 V input.
 
 | Question | Why it matters | How to settle it |
 | --- | --- | --- |
-| CPU cost of `aruco_max` without Metal | Decides whether the NUC has headroom or needs a GPU threshold | Phase 0 measurement on the Mac, then test 2 |
-| If CPU-only is too slow: OpenCL threshold | The Arc iGPU can run the box filter and threshold, much as Metal does on the Mac. `cv::UMat` with `cv::boxFilter` uses OpenCL transparently, so it's a small change, but it shares the iGPU with object detection | Only if test 2 fails |
+| ~~CPU cost of `aruco_max` without Metal~~ | **Settled 2026-12-02**: about 65 % per camera on the Mac, enough headroom for four cameras plus recording and object detection. See the [table above](#the-hardware) | Test 2 confirms it on the NUC |
+| OpenCL threshold (not planned) | The Arc iGPU could run the box filter and threshold, much as Metal does on the Mac. `cv::UMat` with `cv::boxFilter` uses OpenCL transparently, so it would be a small change, but it would share the iGPU with object detection. The measurement above shows it isn't needed | Only if test 2 unexpectedly fails |
 | How many xHCI controllers, and which ports share them | Basler recommends one camera per controller; we'll have at least two cameras per controller | Phase 5.1 `lsusb -t`, then test 2 |
 | Does the root-hub port `disable` attribute exist on this machine | Determines whether camera reset is port-level (like the Mac) or device-level | Phase 5.2 |
 | Arrow Lake support in the Intel media and compute packages | Needed for recording and OpenVINO on the GPU, not for AprilTags | Phase 3.2 `vainfo` / `clinfo` |
