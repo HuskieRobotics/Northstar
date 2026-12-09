@@ -33,7 +33,8 @@ class MultiTargetCameraPoseEstimator(CameraPoseEstimator):
         self, image_observations: List[FiducialImageObservation], config_store: ConfigStore
     ) -> Union[CameraPoseObservation, None]:
         # Exit if no tag layout available
-        if config_store.remote_config.tag_layout == None:
+        tag_layout = config_store.remote_config.tag_layout
+        if tag_layout == None:
             return None
 
         # Exit if no observations available
@@ -47,24 +48,7 @@ class MultiTargetCameraPoseEstimator(CameraPoseEstimator):
         tag_ids = []
         tag_poses = []
         for observation in image_observations:
-            tag_pose = None
-            for tag_data in config_store.remote_config.tag_layout["tags"]:
-                if tag_data["ID"] == observation.tag_id:
-                    tag_pose = Pose3d(
-                        Translation3d(
-                            tag_data["pose"]["translation"]["x"],
-                            tag_data["pose"]["translation"]["y"],
-                            tag_data["pose"]["translation"]["z"],
-                        ),
-                        Rotation3d(
-                            Quaternion(
-                                tag_data["pose"]["rotation"]["quaternion"]["W"],
-                                tag_data["pose"]["rotation"]["quaternion"]["X"],
-                                tag_data["pose"]["rotation"]["quaternion"]["Y"],
-                                tag_data["pose"]["rotation"]["quaternion"]["Z"],
-                            )
-                        ),
-                    )
+            tag_pose = tag_layout.get(observation.tag_id)
             if tag_pose != None:
                 # Add object points by transforming from the tag center
                 corner_0 = tag_pose + Transform3d(Translation3d(0, fid_size / 2.0, -fid_size / 2.0), Rotation3d())

@@ -14,6 +14,7 @@ from output.overlay_util import overlay_image_observation
 from output.StreamServer import MjpegServer
 from pipeline.CameraPoseEstimator import MultiTargetCameraPoseEstimator
 from pipeline.FiducialDetector import ArucoMaxFiducialDetector
+from pipeline.frame_errors import FrameErrorLog
 from pipeline.PoseEstimator import SquareTargetPoseEstimator
 from pipeline.TagAngleCalculator import CameraMatrixTagAngleCalculator
 from vision_types import CameraPoseObservation, FiducialImageObservation, FiducialPoseObservation, TagAngleObservation
@@ -41,29 +42,36 @@ def apriltag_worker(
     stream_server = MjpegServer()
     stream_server.start(server_port)
 
+    frame_errors = FrameErrorLog("AprilTag")
+
     while True:
         sample = q_in.get()
-        timestamp: float = sample[0]
-        image: cv2.Mat = sample[1]
-        config: ConfigStore = sample[2]
+        # Skip a frame that fails rather than letting the exception end this
+        # thread: the main loop cannot tell, and the pipeline would go silent.
+        try:
+            timestamp: float = sample[0]
+            image: cv2.Mat = sample[1]
+            config: ConfigStore = sample[2]
 
-        image_observations = fiducial_detector.detect_fiducials(image, config)
-        camera_pose_observation = camera_pose_estimator.solve_camera_pose(
-            [x for x in image_observations if x.tag_id != DEMO_ID], config
-        )
-        tag_angle_observations = [
-            tag_angle_calculator.calc_tag_angles(x, config) for x in image_observations if config.local_config.tagangle_enable and x.tag_id != DEMO_ID
-        ]
-        tag_angle_observations = [x for x in tag_angle_observations if x != None]
-        demo_image_observations = [x for x in image_observations if x.tag_id == DEMO_ID]
-        demo_pose_observation: Union[FiducialPoseObservation, None] = None
-        if len(demo_image_observations) > 0:
-            demo_pose_observation = tag_pose_estimator.solve_fiducial_pose(demo_image_observations[0], config)
+            image_observations = fiducial_detector.detect_fiducials(image, config)
+            camera_pose_observation = camera_pose_estimator.solve_camera_pose(
+                [x for x in image_observations if x.tag_id != DEMO_ID], config
+            )
+            tag_angle_observations = [
+                tag_angle_calculator.calc_tag_angles(x, config) for x in image_observations if config.local_config.tagangle_enable and x.tag_id != DEMO_ID
+            ]
+            tag_angle_observations = [x for x in tag_angle_observations if x != None]
+            demo_image_observations = [x for x in image_observations if x.tag_id == DEMO_ID]
+            demo_pose_observation: Union[FiducialPoseObservation, None] = None
+            if len(demo_image_observations) > 0:
+                demo_pose_observation = tag_pose_estimator.solve_fiducial_pose(demo_image_observations[0], config)
 
-        q_out.put(
-            (timestamp, image_observations, camera_pose_observation, tag_angle_observations, demo_pose_observation)
-        )
-        if stream_server.get_client_count() > 0:
-            image = image.copy()
-            [overlay_image_observation(image, x) for x in image_observations]
-            stream_server.set_frame(image)
+            q_out.put(
+                (timestamp, image_observations, camera_pose_observation, tag_angle_observations, demo_pose_observation)
+            )
+            if stream_server.get_client_count() > 0:
+                image = image.copy()
+                [overlay_image_observation(image, x) for x in image_observations]
+                stream_server.set_frame(image)
+        except Exception:
+            frame_errors.log_exception()
