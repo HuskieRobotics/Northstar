@@ -16,10 +16,13 @@ from typing import Tuple, Union
 
 import AVFoundation
 import cv2
+import ntcore
 import numpy
 from config.config import ConfigStore, ImageROI, update_camera_matrix
 from output.VideoWriter import FRAMERATE as RECORDING_FRAMERATE
+from pipeline.TagRenderer import TagRenderer
 from pypylon import genicam, pylon
+from wpimath.geometry import Pose2d, Pose3d, Quaternion, Rotation3d, Transform3d, Translation3d
 
 # How long a restart may take to release the camera and shut Python down. A
 # camera that hangs while still attached answers nothing, so every request pylon
@@ -59,6 +62,14 @@ class Capture:
     def get_frame(self, config_store: ConfigStore) -> Tuple[bool, cv2.Mat]:
         """Return the next frame from the camera."""
         raise NotImplementedError
+
+    def get_capture_timestamp(self) -> Union[None, float]:
+        """When the frame get_frame() last returned was captured, in seconds on ntcore's clock.
+
+        None means the frame is stamped with the time get_frame() returned,
+        which is the best a real camera's capture can do.
+        """
+        return None
 
     @classmethod
     def _config_changed(cls, config_a: ConfigStore, config_b: ConfigStore) -> bool:
@@ -644,6 +655,224 @@ class GStreamerCapture(Capture):
             return False, cv2.Mat(numpy.ndarray([]))
 
 
+class SimCapture(Capture):
+    """Renders the frames a camera on a simulated robot would capture.
+
+    This runs Northstar against a robot simulation instead of a robot. Rather
+    than reading a camera, it subscribes over NetworkTables to the simulated
+    robot's pose and to the camera's robot-to-camera transform, and draws the
+    AprilTags the camera would see from there (refer to TagRenderer). The image
+    has the size the robot configures and the intrinsics and lens distortion of
+    the camera's calibration, so detection, pose estimation and publishing run
+    exactly as they do on the robot.
+
+    Each frame shows the latest pose Northstar has heard about, and is stamped
+    with the time of the robot loop that pose is from rather than the time it
+    was drawn, since the robot's values reach Northstar some time after the
+    loop that set them. A frame waits for a later moment than the last one, as
+    a camera can't capture a moment the simulation hasn't reached. The robot
+    sends its values every 100 ms unless it flushes NetworkTables more often,
+    and a frame per loop needs it to flush every loop.
+
+    Like a cropped Basler camera's, the image is centered on the calibration's
+    image, so the principal point is shifted by the same amount as on the
+    robot. Exposure, gain and the other image settings have no effect.
+    """
+
+    # The simulated robot's true pose. AdvantageKit publishes every logged
+    # output to NetworkTables in simulation, and 3061-lib logs the pose from
+    # the wheels and gyro alone here. The wheels never slip in simulation, so
+    # it is the true pose. The estimated pose would not do: vision corrects it,
+    # so the camera's own observations would move the pose it is drawn from.
+    ROBOT_POSE_TOPIC = "/AdvantageKit/RealOutputs/Drivetrain/OdometryPose"
+
+    # AdvantageKit publishes the time of every robot loop here, but publishes
+    # an output only when it changes. So the pose is the robot's pose as of
+    # the latest loop, even while the robot is still.
+    ROBOT_LOOP_TOPIC = "/AdvantageKit/Timestamp"
+
+    # The robot's loop period. A pose this recent may be followed by another
+    # that is still on its way (refer to _wait_for_next_moment).
+    ROBOT_LOOP_PERIOD_S = 0.02
+
+    # How long to wait for the robot's next loop before giving up on a frame,
+    # such as while the simulation is paused
+    ROBOT_LOOP_TIMEOUT_S = 0.5
+
+    # The rate when nothing caps the camera's frame rate. The real cameras are
+    # never run faster than this.
+    MAX_FPS = 50.0
+
+    # Nothing to release on a restart (refer to exit_for_restart)
+    _camera = None
+
+    def __init__(self) -> None:
+        self._pose_subscriber: Union[None, ntcore.StructSubscriber] = None
+        self._robot_loop_subscriber: Union[None, ntcore.IntegerSubscriber] = None
+        self._robot_to_camera_subscriber: Union[None, ntcore.DoubleArraySubscriber] = None
+        self._renderer: Union[None, TagRenderer] = None
+        # What the renderer was built from, to tell when it must be rebuilt
+        self._renderer_calibration = None
+        self._renderer_resolution: Union[None, Tuple[int, int]] = None
+        self._next_frame_time = 0.0
+        # The moment the last frame showed, in microseconds on ntcore's clock
+        self._last_moment = 0
+        self._capture_timestamp: Union[None, float] = None
+        self._waiting_for: Union[None, str] = None
+
+    def get_capture_timestamp(self) -> Union[None, float]:
+        return self._capture_timestamp
+
+    def get_frame(self, config_store: ConfigStore) -> Tuple[bool, cv2.Mat]:
+        timeString = _time_string()
+        if self._pose_subscriber is None:
+            nt = ntcore.NetworkTableInstance.getDefault()
+            self._pose_subscriber = nt.getStructTopic(self.ROBOT_POSE_TOPIC, Pose2d).subscribe(Pose2d())
+            self._robot_loop_subscriber = nt.getIntegerTopic(self.ROBOT_LOOP_TOPIC).subscribe(0)
+            config_table = nt.getTable("/" + config_store.local_config.device_id + "/config")
+            self._robot_to_camera_subscriber = config_table.getDoubleArrayTopic("robot_to_camera").subscribe([])
+        self._capture_timestamp = None
+
+        self._wait_for_next_frame(config_store)
+
+        missing = self._missing_input(config_store)
+        if missing is None:
+            moment = self._wait_for_next_moment()
+            if moment is None:
+                missing = "the robot's next loop (is the simulation paused?)"
+        if missing is not None:
+            if missing != self._waiting_for:
+                print(timeString, "Simulated camera is waiting for", missing)
+                self._waiting_for = missing
+            return False, None
+        if self._waiting_for is not None:
+            print(timeString, "Simulated camera is rendering frames")
+            self._waiting_for = None
+
+        self._update_renderer(config_store, timeString)
+        values = self._robot_to_camera_subscriber.get()
+        robot_to_camera = Transform3d(
+            Translation3d(values[0], values[1], values[2]),
+            Rotation3d(Quaternion(values[3], values[4], values[5], values[6])),
+        )
+        robot_pose, moment_time = moment
+        field_to_camera = Pose3d(robot_pose).transformBy(robot_to_camera)
+        image = self._renderer.render(
+            field_to_camera, config_store.remote_config.tag_layout, config_store.remote_config.fiducial_size_m
+        )
+        self._last_moment = moment_time
+        self._capture_timestamp = moment_time / 1000000.0
+        return True, image
+
+    def _wait_for_next_moment(self) -> Union[None, Tuple[Pose2d, int]]:
+        """The robot's pose at a moment later than the last frame's, and that moment.
+
+        Returns None if no later moment arrives soon. The moment is the time
+        of a robot loop, as AdvantageKit logged it, converted by ntcore to its
+        own clock, in microseconds.
+
+        A pose's own timestamp is the loop that set it. AdvantageKit sends the
+        loop's time before its outputs, on a thread of its own, so the time of
+        a loop can arrive before that loop's pose. While the robot is moving,
+        then, a frame is stamped with its pose's time, not the latest loop's.
+        Once the pose has been unchanged for two loops, the robot is still, and
+        the pose is its pose as of the latest loop.
+        """
+        deadline = time.monotonic() + self.ROBOT_LOOP_TIMEOUT_S
+        while True:
+            loop_time = self._robot_loop_subscriber.getAtomic().time
+            pose = self._pose_subscriber.getAtomic()
+            if loop_time - pose.time < 1.5 * self.ROBOT_LOOP_PERIOD_S * 1000000:
+                moment_time = pose.time
+            else:
+                moment_time = loop_time
+            if moment_time > self._last_moment:
+                return pose.value, moment_time
+            if time.monotonic() > deadline:
+                return None
+            time.sleep(0.001)
+
+    def _wait_for_next_frame(self, config_store: ConfigStore) -> None:
+        """Deliver frames at the rate the real camera would be capped at."""
+        fps = PylonCapture._frame_rate_limit(config_store)
+        if fps <= 0 or fps > self.MAX_FPS:
+            fps = self.MAX_FPS
+        now = time.monotonic()
+        if now < self._next_frame_time:
+            time.sleep(self._next_frame_time - now)
+        # Keep to the schedule, unless rendering has fallen behind it
+        self._next_frame_time = max(self._next_frame_time, now) + 1.0 / fps
+
+    def _missing_input(self, config_store: ConfigStore) -> Union[None, str]:
+        """What the next frame can't be drawn without, or None if nothing is missing."""
+        local = config_store.local_config
+        remote = config_store.remote_config
+        if not local.has_calibration:
+            # CalibrationConfigSource logs why
+            return "a calibration for the camera"
+        if local.calibration_resolution is None and (
+            remote.camera_resolution_width <= 0 or remote.camera_resolution_height <= 0
+        ):
+            return "the camera resolution, which the calibration doesn't record"
+        if remote.tag_layout is None:
+            return "the tag layout"
+        if remote.fiducial_size_m <= 0:
+            return "the tag size"
+        if len(self._robot_to_camera_subscriber.get()) != 7:
+            return (
+                f"the robot-to-camera transform on /{local.device_id}/config/robot_to_camera "
+                "(x, y, z, qw, qx, qy, qz)"
+            )
+        if self._pose_subscriber.getAtomic().time == 0:
+            return f"the robot's pose on {self.ROBOT_POSE_TOPIC}"
+        if self._robot_loop_subscriber.getAtomic().time == 0:
+            return f"the robot's loop time on {self.ROBOT_LOOP_TOPIC}"
+        return None
+
+    def _update_renderer(self, config_store: ConfigStore, timeString: str) -> None:
+        """Size the image and set up the renderer when the calibration or resolution changes."""
+        local = config_store.local_config
+        remote = config_store.remote_config
+        resolution = (remote.camera_resolution_width, remote.camera_resolution_height)
+        calibration = (local.calibration_camera_matrix, local.distortion_coefficients)
+        if (
+            self._renderer is not None
+            and resolution == self._renderer_resolution
+            and all(a is b for a, b in zip(calibration, self._renderer_calibration))
+        ):
+            return
+
+        width, height = resolution
+        if local.calibration_resolution is None:
+            # Nothing to center the image in, so take it as the calibration's image
+            local.image_roi = None
+            print(timeString, f"Simulated image {width}x{height}, the size of the calibration image")
+        else:
+            calibration_width, calibration_height = local.calibration_resolution
+            if not (0 < width <= calibration_width and 0 < height <= calibration_height):
+                width, height = calibration_width, calibration_height
+            local.image_roi = ImageROI(
+                offset_x=(calibration_width - width) // 2,
+                offset_y=(calibration_height - height) // 2,
+                width=width,
+                height=height,
+                sensor_width=calibration_width,
+                sensor_height=calibration_height,
+            )
+            print(
+                timeString,
+                f"Simulated image {width}x{height} at ({local.image_roi.offset_x}, {local.image_roi.offset_y}) "
+                f"in the {calibration_width}x{calibration_height} calibration image",
+            )
+        update_camera_matrix(local, timeString)
+
+        start = time.time()
+        self._renderer = TagRenderer(local.camera_matrix, local.distortion_coefficients, width, height)
+        self._renderer_calibration = calibration
+        self._renderer_resolution = resolution
+        print(_time_string(), f"Prepared the simulated camera's lens model in {time.time() - start:.1f} s")
+
+
 CAPTURE_IMPLS = {
     "": DefaultCapture,
     "avfoundation": AVFoundationCapture,
@@ -654,4 +883,5 @@ CAPTURE_IMPLS = {
     "pylon-cropped": lambda: PylonCapture("cropped"),
     "pylon-cropped-flipped": lambda: PylonCapture("cropped", is_flipped=True),
     "gstreamer": GStreamerCapture,
+    "sim": SimCapture,
 }
