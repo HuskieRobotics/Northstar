@@ -50,6 +50,9 @@ class LocalConfig:
     powermetrics_enable: bool = False
     video_folder: str = ""
     calibration_folder: str = "cameras/calibrations/"
+    # How AprilTag corners are refined: "subpix", aruco_max's own cornerSubPix,
+    # or "edge_lines", lines fitted to the tag's edges (refer to CornerRefinement)
+    apriltag_corner_refinement: str = "subpix"
 
     # Set by the main loop from the calibration command source
     calibrating: bool = False

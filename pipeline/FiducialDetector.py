@@ -8,7 +8,9 @@
 from typing import List
 
 import cv2
+import numpy
 from config.config import ConfigStore
+from pipeline.CornerRefinement import refine_corners_with_edge_lines
 from vision_types import FiducialImageObservation
 
 
@@ -43,4 +45,16 @@ class ArucoMaxFiducialDetector(FiducialDetector):
         corners, ids = self._detector.detect(image)
         if len(corners) == 0:
             return []
+        local_config = config_store.local_config
+        if local_config.apriltag_corner_refinement == "edge_lines" and local_config.camera_matrix is not None:
+            # aruco_max's own refinement pulls corners inward (refer to
+            # CornerRefinement). Keep its corners for a tag whose edges don't fit.
+            gray = image.astype(numpy.float32)
+            refined = [
+                refine_corners_with_edge_lines(
+                    gray, corner, local_config.camera_matrix, local_config.distortion_coefficients
+                )
+                for corner in corners
+            ]
+            corners = [corner if better is None else better for corner, better in zip(corners, refined)]
         return [FiducialImageObservation(id, corner) for id, corner in zip(ids, corners)]

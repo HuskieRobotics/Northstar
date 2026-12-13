@@ -16,6 +16,9 @@ from typing import Union
 from config.config import ConfigStore, LocalConfig, RemoteConfig, sanitize_camera_id, update_camera_matrix
 
 
+APRILTAG_CORNER_REFINEMENTS = ("subpix", "edge_lines")
+
+
 class ConfigSource:
     def update(self, config_store: ConfigStore) -> None:
         raise NotImplementedError
@@ -46,6 +49,16 @@ class FileConfigSource(ConfigSource):
             config_store.local_config.calibration_folder = config_data.get(
                 "calibration_folder", LocalConfig.calibration_folder
             )
+            refinement = config_data.get("apriltag_corner_refinement", LocalConfig.apriltag_corner_refinement)
+            if refinement not in APRILTAG_CORNER_REFINEMENTS:
+                timeString = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time()))
+                print(
+                    timeString,
+                    f"Unknown apriltag_corner_refinement {refinement!r}; using "
+                    f"{LocalConfig.apriltag_corner_refinement!r} (choices: {', '.join(APRILTAG_CORNER_REFINEMENTS)})",
+                )
+                refinement = LocalConfig.apriltag_corner_refinement
+            config_store.local_config.apriltag_corner_refinement = refinement
 
 
 class CalibrationConfigSource(ConfigSource):
