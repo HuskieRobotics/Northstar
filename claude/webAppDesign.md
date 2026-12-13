@@ -164,7 +164,9 @@ after its `device_id`.
 - **Subscribes** (`/{device_id}/config/…`): `camera_id`, `camera_resolution_width/height`,
   `camera_auto_exposure`, `camera_exposure`, `camera_gain`, `camera_denoise`,
   `camera_balance_red/blue`, `fiducial_size_m`, `tag_layout`, `is_recording`, `timestamp`,
-  `event_name`, `match_type`, `match_number`, `throttle_fps`
+  `event_name`, `match_type`, `match_number`, `throttle_fps`. The `sim` capture also reads
+  `robot_to_camera`, and the simulated robot's `/AdvantageKit/RealOutputs/Drivetrain/OdometryPose` and
+  `/AdvantageKit/Timestamp` (README, *Running against a robot simulation*)
 - **Publishes** (`/{device_id}/output/…`): `observations`, `demo_observations`,
   `objdetect_observations`, `fps_apriltags`, `fps_objdetect`, `power_metrics`
 

@@ -23,6 +23,8 @@ AGPL-3.0 licence, alongside their licence file.
 - [Bringing up a new Mac mini](#bringing-up-a-new-mac-mini) — the full checklist
 - [Day-to-day operation](#day-to-day-operation)
 - [Reference](#reference) — ports, cameras, robot configurations
+- [Running against a robot simulation](#running-against-a-robot-simulation) — simulated cameras
+  drawn from the simulated robot's pose
 - [Development notes](#development-notes) — the things that were hard to work out
 - [Calibration](#calibration) — the target, the capture strategy, producing the intrinsics
 - [History](#history) — superseded configurations, kept for context
@@ -399,9 +401,79 @@ the center of the field, with +X toward the blue alliance wall
 L/2 for a field of length L. Northstar needs no change for this: its poses follow whichever layout
 3061-lib sends.
 
+**`robot_to_camera`** is where the camera is on the robot, as `x, y, z, qw, qx, qy, qz` in meters,
+from the camera's configuration in 3061-lib. Only the `sim` capture reads it (refer to
+[Running against a robot simulation](#running-against-a-robot-simulation)).
+
 The complete key list, with measured behaviour and the traps (counters that are *absent* rather than
 zero, booleans that oscillate at frame rate, arrays that count different things), is in
 [`claude/webAppDesign.md` §7](claude/webAppDesign.md).
+
+---
+
+## Running against a robot simulation
+
+Northstar can run against 3061-lib's robot simulation on a dev computer, with the `sim` capture in
+place of each camera. It draws the AprilTags the camera would see from the simulated robot's pose,
+and detection, pose estimation and publishing run on those frames as they do on the robot. The robot
+code processes the observations with `VisionIONorthstar`, as on the robot, instead of
+`VisionIONorthstarSim`, which simulates what Northstar would report.
+
+1. In 3061-lib, set `SIMULATE_WITH_NORTHSTAR` to `true` in `Constants.java`, and start the
+   simulation with `ROBOT_SIMBOT`.
+2. Activate Northstar's virtual environment and run `cameras/robots/sim/run.sh`. It starts an
+   instance for each camera on the 2026 competition robot (BR, BL, BCL and BCH), connected to the
+   NetworkTables server at `127.0.0.1`, with the stream ports they use on the robot (8000, 8004, 8006
+   and 8008). Each line of output starts with its config's name. Ctrl-C stops them all.
+
+Either can start first. Until the robot sends what an instance needs, it logs
+`Simulated camera is waiting for …` and what it is waiting for. Then it logs
+`Simulated camera is rendering frames`.
+
+| From the robot | What the `sim` capture does with it |
+| --- | --- |
+| `/{device_id}/config/camera_id` | Loads that camera's calibration, as on the robot |
+| `camera_resolution_width/height` | Sizes the image. It is centered in the calibration's image, as a cropped Basler's is, so the principal point shifts as it does on the robot |
+| `tag_layout`, `fiducial_size_m` | Where the tags are, and how big |
+| `robot_to_camera` | Where the camera is on the robot |
+| `/AdvantageKit/RealOutputs/Drivetrain/OdometryPose` | The robot's true pose: the pose from the wheels and gyro alone, which never slip in simulation. The estimated pose would not do: vision corrects it, so the cameras would move the pose their own frames are drawn from |
+| `/AdvantageKit/Timestamp` | The time of each robot loop |
+
+**Each frame is stamped with the time of the robot loop its pose is from, not the time it was
+drawn.** The robot's values reach Northstar some time after the loop that set them. Stamped when
+drawn, every frame would show the robot where it was earlier, and vision would pull the estimated
+pose back along the robot's path. AdvantageKit publishes an output only when it changes, so once the
+pose has been unchanged for two loops, the robot is still and the frame is stamped with the latest
+loop's time instead. (Not the latest loop's time while moving: AdvantageKit sends a loop's time
+before its outputs, from a thread of its own, so the newest loop's pose can still be on its way.) A
+frame waits for a moment it hasn't shown yet, for up to 0.5 s, then logs that it is waiting for the
+robot's next loop, as while the simulation is paused. Frames are capped at 50 fps, like the cameras.
+NetworkTables sends values every 100 ms unless they are flushed, which would give a frame every
+100 ms. With `SIMULATE_WITH_NORTHSTAR`, the robot flushes every loop, so there is a frame for every
+loop.
+
+**What it leaves out.** Only the tags are drawn: sharp, evenly lit, on a plain gray background, with
+nothing blocking them. There is no motion blur or sensor noise, and exposure and gain have no
+effect. The lens is the calibration's model, so the image matches the intrinsics the pipeline uses
+exactly; a real lens differs from its calibration. Where a calibration's distortion model folds back
+on itself, as it does in the corners of BR's image, those pixels are left blank.
+
+**How closely it matches.** Checked on a dev Mac with a stand-in for the robot simulation publishing
+the topics above, and OpenCV's ArUco detector refining corners with `cornerSubPix`, as `aruco_max`
+does, in place of `aruco_max`:
+
+- From known poses, the median camera position error was 5 to 11 mm for each camera. Detected
+  corners sit inward of where they should be: by about 0.12 px on a tag 125 px across, and 0.27 px
+  on one 43 px across. Tags look slightly small, so a pose solved from one tag comes out slightly
+  far: by about 2 mm at 1 to 2 m, 10 mm at 2 to 3.5 m, and 30 mm at 3.5 to 6 m. That comes from
+  `cornerSubPix` on an ideal tag: an image of the same tag rendered at 16× and averaged down gives
+  the same offsets.
+- With the robot driving a circle at about 1 m/s and four instances running, each camera published
+  33 to 39 frames a second. For BR, BL and BCH, the median error of the robot pose was 16 to 24 mm
+  while driving and 1 to 8 mm while stopped, and the poses fit the robot's true pose best at their
+  own timestamps, to within the 5 ms checked. That held when the robot's loop time arrived before
+  its pose in half the loops, as it can from AdvantageKit. BCL's median was 22 mm while driving and
+  52 mm stopped, where it saw only a distant tag and an oblique one.
 
 ---
 
@@ -444,7 +516,8 @@ Sets camera properties directly via IOKit:
 ### Capture backends
 
 `capture_impl` in each config JSON selects the backend. We use the **Pylon** variants
-(`pylon`, `pylon-cropped`, `pylon-color`) for the Basler cameras.
+(`pylon`, `pylon-cropped`, `pylon-color`) for the Basler cameras, and `sim` for a simulated camera
+(refer to [Running against a robot simulation](#running-against-a-robot-simulation)).
 
 Two earlier findings, kept because the code paths still exist:
 
