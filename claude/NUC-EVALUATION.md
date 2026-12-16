@@ -122,14 +122,14 @@ How it behaves:
   drawing the stream overlay on it, so a repeated frame arrives clean. A repeat may still be in the
   CPU cache, which saves little, because detection reads each frame many times anyway.
 - **Decoding is expensive, so preload for CPU measurements.** Decoding the HEVC recordings takes about
-  14 ms of CPU per frame on the M4. Streaming one camera's recording costs about 54 % of a core before
+  14 ms of CPU per frame on an M1 Pro dev Mac. Streaming one camera's recording costs about 54 % of a core before
   any detection, about as much as the detection being measured. With `replay_preload_s` set, the replay
   costs about 4 % of a core with detection off. Preloading needs about 58 MB per second of a
   1920 × 1200 recording, about 200 MB per second for all four cameras; 20 s of all four is about 4 GB.
   Streaming is for long runs where CPU isn't being measured.
 - **The first start is slow; later ones aren't.** OpenCV can't seek in these recordings, because the
   robot stops them without writing an index. So the first start decodes everything up to
-  `replay_start_s`, about 15 s per camera on the M4 for 250 s, and longer with four at once. It saves
+  `replay_start_s`, about 15 s per camera on an M1 Pro for 250 s, and longer with four at once. It saves
   the preloaded frames next to the recording (`<recording>.frames<first>-<last>.npy`, about 4 GB on
   disk for all four), and later starts load them in about a second. That matters because an instance
   restarts whenever NetworkTables drops. A recording newer than its saved frames is decoded again.
@@ -269,17 +269,23 @@ pkill -f '__init__.py --config'      # stop them all
    replay instance, and the offline script on one recording. That also produces the Mac's half of the
    step 3 comparisons.
 7. **Export the object detection model to OpenVINO**, for the headroom check in step 3. The model is
-   `wave_fuel_detect`, which `configCenter` uses. OpenVINO needs the original `.pt` training weights,
-   because a CoreML model can't be converted back. On any machine with Ultralytics:
+   `wave_fuel_detect`. OpenVINO needs the original `.pt` training weights, because a CoreML model
+   can't be converted back; the weights exist. On any machine with Ultralytics:
 
    ```bash
    yolo export model=wave_fuel_detect.pt format=openvino imgsz=640 half=True
    ```
 
    Copy the resulting `wave_fuel_detect_openvino_model/` folder to `~/Northstar/models/` on the NUC.
-   While you have the weights, note how the CoreML version was exported. Ultralytics says 32-bit
-   models don't run faster on the M4's Neural Engine, so a 32-bit export probably runs on the Mac's
-   GPU, which makes the Mac a weaker baseline than it looks.
+
+   **The Mac's baseline.** The CoreML model Northstar can use is `wave_fuel_detect-2.mlpackage`,
+   exported with Ultralytics 8.4.8 and `nms=True`. That export includes the duplicate filter (NMS) and
+   outputs the `coordinates` and `confidence` that `CoreMLObjectDetector` reads. Its weights are
+   16-bit, even though `half` was left off, so it runs on the Neural Engine. On an M1 Pro it took
+   about 4 ms a frame with the Neural Engine and 16 ms on the CPU alone. The robot's M4 has a faster
+   Neural Engine, so take 4 ms as the most the Mac needs. `wave_fuel_detect.mlpackage`, the day-earlier
+   export, has no NMS and outputs only the raw `(1, 5, 8400)` tensor, which `CoreMLObjectDetector`
+   can't read.
 
 ---
 
@@ -528,7 +534,7 @@ Fill in as you go. The Mac figures already here came from earlier measurements.
 | Package temperature, throttling (enclosure) | — | | C9 | |
 | Power draw, idle / full (W) | — | | C10 | |
 | Reboots while driving | — | | C10 | |
-| Object detection latency (`benchmark_app`), GPU / NPU (ms) | — | | C11 | |
+| Object detection latency, GPU / NPU (ms) | ≈4 ms on the Neural Engine, 16 ms CPU only (CoreML with NMS, M1 Pro; the M4 should be faster) | | C11 | 2026-12-16 |
 | AprilTag replays during detection: fps, busy %, `Bzy_MHz` | — | | C11 | |
 | Recording, 4 cameras *(if needed)* | | | C12 | |
 | **Decision** | | | | |
