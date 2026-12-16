@@ -16,7 +16,7 @@ from typing import Tuple, Union
 
 import cv2
 import numpy
-from config.config import ConfigStore, ImageROI, update_camera_matrix
+from config.config import ConfigStore, ImageROI, center_image_roi, update_camera_matrix
 from output.VideoWriter import FRAMERATE as RECORDING_FRAMERATE
 from pypylon import genicam, pylon
 
@@ -648,8 +648,309 @@ class GStreamerCapture(Capture):
             return False, cv2.Mat(numpy.ndarray([]))
 
 
+class ReplayCapture(Capture):
+    """Plays a recording as if it were coming from the camera.
+
+    For comparing machines on identical frames and for benchmarking without
+    cameras; see claude/NUC-EVALUATION.md. The rest of the pipeline runs as
+    deployed: config and tag layout from NetworkTables, detection, pose
+    estimation, publishing and the stream.
+
+    Frames play in real time at the recording's frame rate, and each is
+    delivered replay_repeat times, evenly spaced. A 25 fps recording with
+    replay_repeat 2 therefore feeds the pipeline 50 frames a second, as a
+    camera does. A repeated frame costs as much as a new one: nothing in the
+    pipeline keeps state between frames, and the AprilTag worker copies a frame
+    before drawing on it. If the pipeline falls behind, frames are skipped to
+    stay in real time, as a camera's would be. Playback starts replay_start_s
+    into the recording and loops.
+
+    Decoding a recording costs about as much CPU as detecting tags in it, which
+    a camera doesn't need. For CPU measurements, set replay_preload_s: that many
+    seconds are decoded into memory at startup and played from there, with no
+    decoding while the pipeline runs. Otherwise frames stream from the file.
+    """
+
+    STATS_INTERVAL_S = 30
+    MISSING_FILE_LOG_INTERVAL_S = 5
+
+    # Frames must arrive as evenly as a camera's. The pipelines' rate gate
+    # (FPS_LIMIT_TOLERANCE in __init__.py) drops a frame that comes less than
+    # 0.9 of an interval after the last one, so one late frame would cost the
+    # next. A sleep can wake late, by about 3 ms on a Mac (timer coalescing)
+    # and much less on Linux. So the replay learns how late its sleeps wake,
+    # sleeps that much less, and yields for the rest of the wait, so it is
+    # never early. Each frame also waits at least MIN_SPACING of the interval
+    # after the last one, so a late frame is made up over the next few rather
+    # than by one early one.
+    MIN_SPACING = 0.95
+
+    # The main loop releases capture._camera when calibration ends
+    _camera = None
+
+    def __init__(self) -> None:
+        self._opened = False
+        self._video: Union[None, cv2.VideoCapture] = None  # when streaming
+        self._frames: Union[None, list] = None  # when preloaded
+        self._path = ""
+        self._repeat = 1
+        self._interval = 0.0  # seconds between deliveries
+        self._start = 0.0  # time.monotonic() of delivery slot 0
+        self._slot = -1  # last delivery slot returned
+        self._played = -1  # frames played since the start point, for self._frame
+        self._frame: Union[None, numpy.ndarray] = None
+        self._last_delivery = 0.0  # time.monotonic() when the last frame was returned
+        self._sleep_overshoot = 0.0  # how late a sleep wakes, smoothed, in seconds
+        self._roi_inputs = None  # (calibration matrix, width, height) the ROI was set for
+        self._missing_file_last_log = 0.0
+        self._stats_start = 0.0
+        self._stats_delivered = 0
+        self._stats_decoded = 0
+        self._stats_skipped = 0
+
+    @staticmethod
+    def _gray(image: numpy.ndarray) -> numpy.ndarray:
+        # The cameras are mono; a recording decodes as BGR
+        return cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if len(image.shape) == 3 else image
+
+    def _open(self, config_store: ConfigStore, timeString: str) -> bool:
+        """Open the recording, skip to the start point, and preload if asked. Resets the timeline."""
+        local = config_store.local_config
+        self._path = local.replay_file
+        if not os.path.isfile(self._path):
+            if time.time() - self._missing_file_last_log > self.MISSING_FILE_LOG_INTERVAL_S:
+                self._missing_file_last_log = time.time()
+                print(timeString, f"Replay file not found: '{self._path}' (set replay_file in the config JSON)")
+            return False
+
+        video = cv2.VideoCapture(self._path)
+        if not video.isOpened():
+            print(timeString, f"Can't open replay file '{self._path}'")
+            return False
+        fps = video.get(cv2.CAP_PROP_FPS)
+        if not 0 < fps <= 240:
+            print(timeString, f"Replay file reports {fps} fps; taking it as {RECORDING_FRAMERATE}, the recording rate")
+            fps = RECORDING_FRAMERATE
+        self._repeat = local.replay_repeat if isinstance(local.replay_repeat, int) and local.replay_repeat >= 1 else 1
+        if self._repeat != local.replay_repeat:
+            print(timeString, f"replay_repeat must be a whole number of at least 1, not {local.replay_repeat}; using 1")
+
+        skip = max(0, round(local.replay_start_s * fps))
+        if local.replay_preload_s > 0:
+            count = max(1, round(local.replay_preload_s * fps))
+            started = time.time()
+            frames = self._load_cache(skip, count, timeString)
+            source = "from the cache"
+            if frames is None:
+                if not self._skip(video, skip, local.replay_start_s, timeString):
+                    return False
+                # Decode into one array, so saving it needs no second copy
+                frames = None
+                decoded = 0
+                for _ in range(count):
+                    success, image = video.read()
+                    if not success:
+                        break
+                    gray = self._gray(image)
+                    if frames is None:
+                        frames = numpy.empty((count,) + gray.shape, dtype=gray.dtype)
+                    elif gray.shape != frames.shape[1:]:
+                        print(timeString, f"Replay file '{self._path}' changes frame size; preloading up to there")
+                        break
+                    frames[decoded] = gray
+                    decoded += 1
+                if frames is None:
+                    print(timeString, f"Replay file '{self._path}' has no frames after the start point")
+                    video.release()
+                    return False
+                frames = frames[:decoded]
+                self._save_cache(skip, count, frames, timeString)
+                source = "by decoding"
+            video.release()
+            megabytes = frames.nbytes / 1e6
+            # Decoding can take minutes, so stamp what follows with the time now
+            timeString = _time_string()
+            print(
+                timeString,
+                f"Preloaded {len(frames)} frames ({len(frames) / fps:g} s, {megabytes:.0f} MB) "
+                f"{source} in {time.time() - started:.1f} s",
+            )
+            self._frames, self._video = list(frames), None
+        else:
+            if not self._skip(video, skip, local.replay_start_s, timeString):
+                return False
+            self._frames, self._video = None, video
+
+        self._opened = True
+        self._interval = 1.0 / (fps * self._repeat)
+        self._start = time.monotonic()
+        self._slot = -1
+        self._played = -1
+        print(
+            _time_string(),
+            f"Replaying '{self._path}' from {skip / fps:g} s at {fps:g} fps, each frame {self._repeat}x: "
+            f"{fps * self._repeat:g} frames a second, {'from memory' if self._frames else 'streaming from the file'}",
+        )
+        return True
+
+    def _skip(self, video: cv2.VideoCapture, skip: int, start_s: float, timeString: str) -> bool:
+        """Decode up to the start point. Recordings have no index (the robot
+        stops them abruptly), and OpenCV's seek lands on the wrong frame."""
+        started = time.time()
+        for _ in range(skip):
+            if not video.grab():
+                print(timeString, f"Replay file '{self._path}' is shorter than replay_start_s ({start_s} s)")
+                video.release()
+                return False
+        if skip > 0:
+            print(_time_string(), f"Skipped {skip} frames to the start point in {time.time() - started:.1f} s")
+        return True
+
+    def _cache_path(self, skip: int, count: int) -> str:
+        return f"{self._path}.frames{skip}-{skip + count}.npy"
+
+    def _load_cache(self, skip: int, count: int, timeString: str) -> Union[None, numpy.ndarray]:
+        """Preloaded frames saved by an earlier run, if newer than the recording.
+
+        Decoding up to a start point minutes into a recording takes a while, and
+        an instance restarts whenever NetworkTables drops, so the decoded frames
+        are kept next to the recording.
+        """
+        path = self._cache_path(skip, count)
+        try:
+            if os.path.getmtime(path) < os.path.getmtime(self._path):
+                return None
+            return numpy.load(path)
+        except (OSError, ValueError):
+            return None
+
+    def _save_cache(self, skip: int, count: int, frames: numpy.ndarray, timeString: str) -> None:
+        path = self._cache_path(skip, count)
+        temporary = path + f".{os.getpid()}.tmp"
+        try:
+            with open(temporary, "wb") as file:
+                numpy.save(file, frames)
+            os.replace(temporary, path)
+            print(_time_string(), f"Saved the decoded frames to '{path}' for the next start")
+        except OSError as error:
+            print(_time_string(), f"Couldn't save the decoded frames to '{path}': {error}")
+            try:
+                os.remove(temporary)
+            except OSError:
+                pass
+
+    def _close(self) -> None:
+        if self._video is not None:
+            self._video.release()
+        self._video = None
+        self._frames = None
+        self._opened = False
+
+    def _advance_to(self, played: int) -> bool:
+        """Make self._frame the frame `played` frames after the start point. False at the end of the file."""
+        if self._frames is not None:
+            # Preloaded frames loop without reopening
+            self._frame = self._frames[played % len(self._frames)]
+            self._played = played
+            return True
+        while self._played < played - 1:
+            if not self._video.grab():
+                return False
+            self._played += 1
+            self._stats_decoded += 1
+        if self._played < played:
+            success, image = self._video.read()
+            if not success:
+                return False
+            self._played += 1
+            self._stats_decoded += 1
+            self._frame = self._gray(image)
+        return True
+
+    def _update_roi(self, config_store: ConfigStore, timeString: str) -> None:
+        """Center the image in the calibration's image, as a cropped camera's is, whenever either changes."""
+        local = config_store.local_config
+        height, width = self._frame.shape[:2]
+        inputs = (local.calibration_camera_matrix, width, height)
+        if (
+            self._roi_inputs is not None
+            and inputs[0] is self._roi_inputs[0]
+            and inputs[1:] == self._roi_inputs[1:]
+        ):
+            return
+        self._roi_inputs = inputs
+        if local.calibration_camera_matrix is not None:
+            center_image_roi(local, width, height, timeString)
+
+    def _wait_until(self, due_at: float) -> None:
+        """Return at due_at (time.monotonic()), never before it."""
+        sleep_for = due_at - time.monotonic() - self._sleep_overshoot
+        if sleep_for > 0:
+            woke_due = time.monotonic() + sleep_for
+            time.sleep(sleep_for)
+            late = time.monotonic() - woke_due
+            self._sleep_overshoot = min(
+                max(self._sleep_overshoot + 0.1 * (late - self._sleep_overshoot), 0.0), 0.5 * self._interval
+            )
+        # Yield rather than sleep for the rest: at most a few milliseconds
+        while time.monotonic() < due_at:
+            time.sleep(0)
+
+    def _log_stats(self, timeString: str) -> None:
+        now = time.monotonic()
+        if self._stats_start == 0.0:
+            self._stats_start = now
+            return
+        elapsed = now - self._stats_start
+        if elapsed < self.STATS_INTERVAL_S:
+            return
+        print(
+            timeString,
+            f"Replay: {self._stats_delivered / elapsed:.1f} frames/s delivered, "
+            f"{self._stats_decoded / elapsed:.1f} decoded, {self._stats_skipped} skipped to keep up; "
+            f"sleeps wake {self._sleep_overshoot * 1000:.1f} ms late",
+        )
+        self._stats_start = now
+        self._stats_delivered = self._stats_decoded = self._stats_skipped = 0
+
+    def get_frame(self, config_store: ConfigStore) -> Tuple[bool, cv2.Mat]:
+        timeString = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time()))
+        if not self._opened and not self._open(config_store, timeString):
+            return False, None
+
+        # The next slot, or the current one if the pipeline fell behind
+        due = int((time.monotonic() - self._start) / self._interval)
+        slot = max(self._slot + 1, due)
+        self._stats_skipped += slot - self._slot - 1
+
+        if not self._advance_to(slot // self._repeat):
+            print(timeString, f"Replay reached the end after {self._played + 1} frames; starting again")
+            self._close()
+            if not self._open(config_store, timeString):
+                return False, None
+            slot = 0
+            if not self._advance_to(0):
+                print(timeString, f"Replay file '{self._path}' has no frames after the start point")
+                self._close()
+                return False, None
+
+        due_at = max(
+            self._start + slot * self._interval,
+            self._last_delivery + self.MIN_SPACING * self._interval,
+        )
+        self._wait_until(due_at)
+        self._last_delivery = time.monotonic()
+        self._slot = slot
+
+        self._update_roi(config_store, timeString)
+        self._stats_delivered += 1
+        self._log_stats(timeString)
+        return True, self._frame
+
+
 CAPTURE_IMPLS = {
     "": DefaultCapture,
+    "replay": ReplayCapture,
     "pylon": lambda: PylonCapture(),
     "pylon-flipped": lambda: PylonCapture(is_flipped=True),
     "pylon-color": lambda: PylonCapture("color"),

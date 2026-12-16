@@ -27,7 +27,7 @@ wait for a Go, unless 2027 needs them ([step 9](#step-9--headroom-for-2027-extra
 
 - [What "viable" means](#what-viable-means)
 - [Ground rules](#ground-rules)
-- [Code to write before the tests](#code-to-write-before-the-tests)
+- [Code for the tests](#code-for-the-tests)
 - [Measurement kit](#measurement-kit)
 - [Step 0 — Before the parts arrive](#step-0--before-the-parts-arrive)
 - [Step 1 — Assemble, BIOS and Ubuntu](#step-1--assemble-bios-and-ubuntu)
@@ -86,63 +86,100 @@ change them before testing, not after.
 
 ---
 
-## Code to write before the tests
+## Code for the tests
 
-Most of the evaluation needs no new code. Three pieces do; ask Claude to write each before the step
-that needs it.
+Most of the evaluation needs no new code. Three pieces do.
 
-| Code | Needed by | Notes |
+| Code | Needed by | Status |
 | --- | --- | --- |
-| **Replay capture** (`capture_impl: "replay"`) | [Step 3](#step-3--replay-roboteer-rumble-on-the-nuc) | Feeds a recording into the pipeline as if it came from the camera |
-| **Offline replay script** (`tools/replay_detections.py`) | [Step 3](#step-3--replay-roboteer-rumble-on-the-nuc) | Runs every frame of a recording through the detector and pose estimator and writes a CSV, for exact comparisons |
-| **Unattended operation**: launchers, port reset, systemd unit, perf monitor | [Step 6](#step-6--run-unattended) | [NUC-PORT 5.2, 5.3, 6 and 4.8](NUC-PORT.md#phase-5--usb-port-map-and-camera-reset). Needs the port paths from [step 4](#step-4--usb-host-controllers-and-the-port-map) |
+| **Replay capture** (`capture_impl: "replay"`) | [Step 3](#step-3--replay-roboteer-rumble-on-the-nuc) | Written; see below |
+| **Offline replay script** ([tools/replay_detections.py](../tools/replay_detections.py)) | [Step 3](#step-3--replay-roboteer-rumble-on-the-nuc) | Written; see below |
+| **Unattended operation**: launchers, port reset, systemd unit, perf monitor | [Step 6](#step-6--run-unattended) | To write. [NUC-PORT 5.2, 5.3, 6 and 4.8](NUC-PORT.md#phase-5--usb-port-map-and-camera-reset); needs the port paths from [step 4](#step-4--usb-host-controllers-and-the-port-map) |
 
 ### The replay capture
 
-A new `ReplayCapture` in [Capture.py](../pipeline/Capture.py), next to `SimCapture` from #26. A replay
-instance runs the whole pipeline as deployed: config from NetworkTables, detection, pose estimation,
-publishing and the stream server. Only the frames come from a file.
+`ReplayCapture` in [Capture.py](../pipeline/Capture.py) plays a recording as if it came from the
+camera. The rest of the pipeline runs as deployed: config and tag layout from NetworkTables,
+detection, pose estimation, publishing and the stream server.
 
-- **Config keys** in a replay config JSON (new folder `cameras/robots/replay/`, one per camera, copied
-  from `competition/`):
-  - `replay_file`: the recording to play.
-  - `replay_camera_id`: the serial of the camera **that recorded the footage**, used to pick its
-    calibration in place of the `camera_id` the robot publishes. This matters: at Roboteer Rumble, BCL
-    was camera 24608715, not today's 24608727.
-  - `replay_repeat`: how many times to deliver each frame. Playback always runs in real time at the
-    recorded 25 fps. With 2, each frame arrives twice, 20 ms apart, so the pipeline gets 50 frames a
-    second, as it does from a camera. With 1 it gets 25.
-- **Frames** are converted to grayscale, because the cameras are mono, and delivered at the
-  recording's size. The cropped cameras' principal-point shift (#18) has to come out the same as it
-  does for a live camera; check this against `SimCapture`, which already handles it.
-- **Timestamps** use the NT clock when each frame is read, as a live camera's do (#14).
-- **Loops** at the end of the file.
+There's one replay config per camera in [cameras/robots/replay/](../cameras/robots/replay/), copied
+from `competition/` and set up for the q2 recordings below. Put the recordings in `~/Northstar/replay/`,
+which git ignores. The keys:
+
+| Key | Meaning |
+| --- | --- |
+| `replay_file` | The recording to play, relative to the repository |
+| `replay_camera_id` | The serial of the camera **that made the recording**. Its calibration is used whatever `camera_id` the robot publishes. This matters: at Roboteer Rumble, BCL was camera 24608715, not today's 24608727 |
+| `replay_repeat` | How many times to deliver each frame. Playback always runs in real time at the recorded 25 fps, so `2` gives the pipeline 50 frames a second, as a camera does, and `1` gives 25 |
+| `replay_start_s` | Where in the recording to start (default 0) |
+| `replay_preload_s` | If positive, decode that many seconds into memory at startup and play them from there. Use this for every CPU measurement; see below |
+
+How it behaves:
+
 - **A repeated frame costs as much as a new one.** `aruco_max` and the pose estimator keep nothing
   from one frame to the next; there's no tracking. The AprilTag worker also copies a frame before
-  drawing the stream overlay on it, so a repeated frame arrives clean. The only difference is that a
-  repeat may still be in the CPU cache, which saves little, because detection reads each frame many
-  times anyway. A repeat costs the same as its original, so the average cost per frame comes from the
-  match's real content.
-- **Decode cost.** OpenCV decodes HEVC in software, which a live camera doesn't need. Each recorded
-  frame is decoded once however many times it's repeated, so with `replay_repeat: 2` decoding costs
-  half what double-speed playback would. To subtract it, run each replay once with
-  `apriltags_enable: false`, then once with detection on.
+  drawing the stream overlay on it, so a repeated frame arrives clean. A repeat may still be in the
+  CPU cache, which saves little, because detection reads each frame many times anyway.
+- **Decoding is expensive, so preload for CPU measurements.** Decoding the HEVC recordings takes about
+  14 ms of CPU per frame on the M4. Streaming one camera's recording costs about 54 % of a core before
+  any detection, about as much as the detection being measured. With `replay_preload_s` set, the replay
+  costs about 4 % of a core with detection off. Preloading needs about 58 MB per second of a
+  1920 × 1200 recording, about 200 MB per second for all four cameras; 20 s of all four is about 4 GB.
+  Streaming is for long runs where CPU isn't being measured.
+- **The first start is slow; later ones aren't.** OpenCV can't seek in these recordings, because the
+  robot stops them without writing an index. So the first start decodes everything up to
+  `replay_start_s`, about 15 s per camera on the M4 for 250 s, and longer with four at once. It saves
+  the preloaded frames next to the recording (`<recording>.frames<first>-<last>.npy`, about 4 GB on
+  disk for all four), and later starts load them in about a second. That matters because an instance
+  restarts whenever NetworkTables drops. A recording newer than its saved frames is decoded again.
+- **Frames arrive as evenly as a camera's.** The pipeline's frame-rate gate drops a frame that comes
+  less than 0.9 of an interval after the last one. On a Mac, `time.sleep` wakes about 3 ms late, so
+  the replay learns how late its sleeps wake and corrects for it; its stats line reports the figure.
+  Measured on a dev Mac, replaying BL at 50 fps, the pipeline held 50–51 fps, as BL did live at
+  Roboteer Rumble.
+- **If the pipeline falls behind**, frames are skipped to stay in real time, as a camera's would be.
+  Every 30 s the Out log prints a line like
+  `Replay: 50.0 frames/s delivered, 0.0 decoded, 0 skipped to keep up; sleeps wake 3.0 ms late`.
+- **Frames** are converted to grayscale, because the cameras are mono. The image is centred in the
+  calibration's image, as a cropped camera's is (#18), so the principal point comes out the same as
+  live. The q2 recordings are the same size as their calibrations, so there's no shift.
+- **Timestamps** use the NT clock when each frame is delivered, as a live camera's do (#14).
 - **Real time keeps the timing honest.** Because playback isn't sped up, the robot-side poses and
-  `latencySecs` follow the match as it happened, and can be compared with the q2 wpilog.
+  `latencySecs` follow the match as it happened.
 
 ### The offline replay script
 
-`python tools/replay_detections.py --video <file> --camera-id <serial> --layout <tag layout json>
---out <csv>`. It decodes every frame in order, with no NetworkTables and no frame dropping, runs
-`aruco_max` and the pose estimator, and writes one row per frame: frame index, tag IDs, corners, pose,
-and the time the detector took. Diffing the CSVs from two runs gives detection parity exactly.
-Averaging the detector times gives the compute cost with decoding left out.
+[tools/replay_detections.py](../tools/replay_detections.py) runs every frame of a recording, in
+order and exactly once, through `aruco_max` and the pose estimator. It uses no NetworkTables and drops
+no frames. It writes one CSV row per frame: tag IDs, corners, the camera pose, and how long detection
+and pose estimation took.
+
+```bash
+# From the repository root, in Northstar's venv
+python tools/replay_detections.py run --video replay/northstar_BL_20261024_091013_raw_iltrr_q2.mkv \
+  --camera-id 40708556 --layout <2026 tag layout json> --out bl-nuc.csv
+python tools/replay_detections.py compare bl-mac-metal.csv bl-nuc.csv
+```
+
+`compare` reports the share of frames with the same tag IDs, the corner and camera-position
+differences, and each run's detection time; those are the C2 figures. The layout is the JSON the robot
+sends as `tag_layout`, from 3061-lib's `src/main/deploy/apriltags/`. Both the 2026 (`tags`) and 2027
+(`field-tags`) schemas work. Where `aruco_max` isn't built, `--detector opencv` runs OpenCV's detector
+instead, to try the script out; its results aren't comparable with `aruco_max`'s.
 
 ### Which footage
 
 Roboteer Rumble's **qualification match 2 (q2)** is the only match with raw recordings from all four
 cameras running together. All four recorded from 09:10:13 until about 09:15:00, when BR and BCH hung
-in the USB fault described in #19. Use the first 280 s.
+in the USB fault described in #19. That fault came as the match began, so the four-camera footage is
+mostly the robot on the field before the match, with at most its first 30 seconds.
+
+That's fine for comparing machines, since both see the same frames. For CPU measurements, though, all
+four cameras should be seeing tags. Over the first 280 s, BL sees tags in 86 % of frames and BR in
+52 %, but BCL and BCH in under 7 %. In the **250–270 s** window all four see tags in 63–77 % of
+frames, so the replay configs start there (`replay_start_s: 250`) and preload 20 s
+(`replay_preload_s: 20`). For long streaming runs, set `replay_preload_s` to 0 and `replay_start_s`
+to 0.
 
 | Camera | File (in `Roboteer Rumble/Northstar/videos/`) | Serial at the event | Size |
 | --- | --- | --- | --- |
@@ -227,8 +264,9 @@ pkill -f '__init__.py --config'      # stop them all
 5. **Gather** a USB stick with Ubuntu Server 24.04 LTS, a monitor and keyboard for the install, an
    Ethernet cable, and camera cables that fit the NUC's ports: Type-A to Micro-B, and USB-C to Micro-B
    for the Thunderbolt ports.
-6. **Have the replay capture and offline script written** and tried on the Mac, so they're ready for
-   [step 3](#step-3--replay-roboteer-rumble-on-the-nuc).
+6. **Try the replay tools on the robot's Mac mini** ([Code for the tests](#code-for-the-tests)): one
+   replay instance, and the offline script on one recording. That also produces the Mac's half of the
+   step 3 comparisons.
 
 ---
 
@@ -265,26 +303,28 @@ branch, and add `sysstat smartmontools` to the packages.
 
 ## Step 3 — Replay Roboteer Rumble on the NUC
 
-No cameras are needed. Copy the four q2 recordings to `~/replay/` on the NUC.
+No cameras are needed. Copy the four q2 recordings to `~/Northstar/replay/` on the NUC, and to the
+same place on the robot's Mac mini for the comparisons.
 
 **NT server:** use the robot on its cart, with the Mac's four instances stopped. It publishes each
 camera's config and the field layout, and its log captures `latencySecs`. The alternative is 3061-lib
 running in simulation on a laptop ([webAppDesign.md §14.1](webAppDesign.md#141-test-fixture-simulation-plus-a-real-camera)),
 with `server_ip` in the replay configs set to the laptop.
 
-1. **One instance.** Replay BL with `replay_repeat: 1`. The Out log should say `aruco_max adaptive threshold: CPU`,
-   the stream should show at `http://10.30.61.11:8004/stream.mjpg`, and `fps_apriltags` should read
-   about 25.
+1. **One instance.** Run `cameras/robots/replay/configBL.json` by hand (as in the
+   [measurement kit](#measurement-kit), with `replay` in place of `competition`). The Out log should
+   say `aruco_max adaptive threshold: CPU` and `Replaying …`, the stream should show at
+   `http://10.30.61.11:8004/stream.mjpg`, and `fps_apriltags` should read about 50.
 2. **Detection parity (C2).** Run the offline script on all four recordings three times: on the
    robot's Mac mini (Metal), on the same Mac with `NORTHSTAR_ARUCO_CPU=1`, and on the NUC. A dev Mac
    won't do, because `aruco_max` doesn't load there (#25). Diff the CSVs. This also settles
    "Verify parity" in [NUC-PORT 4.1](NUC-PORT.md#41-aruco_max-cpu-threshold-path). Use the 2026 tag
    layout the robot used at the event.
 3. **Compute cost (C4, first estimate).** From the same runs, compare the average detector time per
-   frame on each machine. Then run four replay instances with `replay_repeat: 2` (50 fps each) for
-   10 minutes on the NUC, with the
-   [measurement kit](#measurement-kit) running. Do it twice, once with detection off and once with it
-   on; the difference is the detection cost. Repeat on the Mac.
+   frame on each machine. Then run all four replay configs, preloaded (`replay_preload_s`) and at
+   50 fps, for 10 minutes on the NUC with the [measurement kit](#measurement-kit) running. Do it
+   twice, once with `apriltags_enable: false` and once as configured; the difference is the
+   pipeline's cost. Check that each Out log's `Replay:` line shows 0 skipped. Repeat on the Mac.
 4. **Where the work runs.** The 225H has 4 performance cores, 8 efficiency cores and 2 low-power
    efficiency cores. List them with `cat /sys/devices/cpu_core/cpus` (performance) and
    `cat /sys/devices/cpu_atom/cpus` (both kinds of efficiency core). If the detector time varies a lot

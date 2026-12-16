@@ -117,6 +117,11 @@ if __name__ == "__main__":
     while True:
         remote_config_source.update(config)
 
+        # A replay plays a recording made by a particular camera, so it needs
+        # that camera's calibration, not the one the robot names today.
+        if config.local_config.replay_camera_id != "":
+            config.remote_config.camera_id = config.local_config.replay_camera_id
+
         # Load the calibration for the current camera before capturing from it
         calibration_config_source.update(config)
 

@@ -434,6 +434,16 @@ Two earlier findings, kept because the code paths still exist:
   product. **No leading zeros on the location, no `0x` on vendor or product, all lowercase.** Getting
   this exactly right took a while. Setting gain to 0 raised the frame rate from 16 to 50 fps.
 
+### Replaying recordings
+
+`capture_impl: "replay"` plays a match recording (a `*_raw_*.mkv` from `videos/`) as if it came from
+the camera, in real time, so the whole pipeline can run with no camera attached.
+`cameras/robots/replay/` has a config per camera for Roboteer Rumble's q2; put the recordings in
+`replay/`, which git ignores. `tools/replay_detections.py` runs every frame of a recording through
+detection offline and compares runs. Both are for comparing machines on identical frames. The config
+keys, why CPU measurements should preload, and how to use them are in
+[`claude/NUC-EVALUATION.md`](claude/NUC-EVALUATION.md#code-for-the-tests).
+
 ### NetworkTables timing
 
 Subscribed values are **not** available immediately after subscribing. `get_frame` needs a guard for

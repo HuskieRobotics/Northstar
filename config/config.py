@@ -51,6 +51,18 @@ class LocalConfig:
     video_folder: str = ""
     calibration_folder: str = "cameras/calibrations/"
 
+    # Only for capture_impl "replay", which plays a recording instead of
+    # opening a camera; see ReplayCapture. replay_camera_id is the serial of
+    # the camera that made the recording, so its calibration is used whatever
+    # camera_id the robot publishes. replay_repeat delivers each recorded frame
+    # that many times. replay_start_s is where in the recording to start, and
+    # replay_preload_s, if positive, decodes that many seconds into memory.
+    replay_file: str = ""
+    replay_camera_id: str = ""
+    replay_repeat: int = 2
+    replay_start_s: float = 0.0
+    replay_preload_s: float = 0.0
+
     # Set by the main loop from the calibration command source
     calibrating: bool = False
 
@@ -116,6 +128,36 @@ def update_camera_matrix(local_config: LocalConfig, timeString: str) -> None:
         if shift_x != 0 or shift_y != 0:
             print(timeString, f"Shifted principal point by ({-shift_x}, {-shift_y}) for the image ROI")
     local_config.camera_matrix = camera_matrix
+
+
+def center_image_roi(local_config: LocalConfig, width: int, height: int, timeString: str) -> None:
+    """Place a width x height image centred in the calibration's image, then update camera_matrix.
+
+    For images that come from somewhere other than a camera, such as a
+    recording, there is no sensor to ask. A cropped Basler centres its crop on
+    the sensor, and the calibration is taken to be centred too, so centring the
+    image in the calibration's image gives the same principal point shift.
+    """
+    resolution = local_config.calibration_resolution
+    if resolution is None:
+        local_config.image_roi = None
+    elif width > resolution[0] or height > resolution[1]:
+        print(
+            timeString,
+            f"Warning: the {width}x{height} image is larger than the {resolution[0]}x{resolution[1]} "
+            "calibration image; using the calibration's principal point unchanged",
+        )
+        local_config.image_roi = None
+    else:
+        local_config.image_roi = ImageROI(
+            offset_x=(resolution[0] - width) // 2,
+            offset_y=(resolution[1] - height) // 2,
+            width=width,
+            height=height,
+            sensor_width=resolution[0],
+            sensor_height=resolution[1],
+        )
+    update_camera_matrix(local_config, timeString)
 
 
 @dataclass

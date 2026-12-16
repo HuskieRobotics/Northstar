@@ -46,6 +46,17 @@ class FileConfigSource(ConfigSource):
             config_store.local_config.calibration_folder = config_data.get(
                 "calibration_folder", LocalConfig.calibration_folder
             )
+            config_store.local_config.replay_file = config_data.get("replay_file", LocalConfig.replay_file)
+            config_store.local_config.replay_camera_id = str(
+                config_data.get("replay_camera_id", LocalConfig.replay_camera_id)
+            )
+            config_store.local_config.replay_repeat = config_data.get("replay_repeat", LocalConfig.replay_repeat)
+            config_store.local_config.replay_start_s = float(
+                config_data.get("replay_start_s", LocalConfig.replay_start_s)
+            )
+            config_store.local_config.replay_preload_s = float(
+                config_data.get("replay_preload_s", LocalConfig.replay_preload_s)
+            )
 
 
 class CalibrationConfigSource(ConfigSource):
