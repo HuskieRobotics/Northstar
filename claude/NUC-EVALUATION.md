@@ -62,7 +62,8 @@ change them before testing, not after.
 | C8 | **Recovers** | An unplugged camera is back within 10 s of being plugged in, the other cameras keep running, and a port cycle brings a camera back | [Step 7](#step-7--reliability-tests) |
 | C9 | **Thermals** | No sustained throttling in the robot's enclosure over 30 minutes | [Step 8](#step-8--on-the-robot) |
 | C10 | **Power** | No reboots during hard driving and pushing, powered through the DC-DC converter | [Step 8](#step-8--on-the-robot) |
-| C11 | *(if needed)* **Extras** | Object detection and recording fit alongside four cameras without breaking C3–C5 | [Step 9](#step-9--headroom-for-2027-extras-only-if-needed) |
+| C11 | **Object detection headroom** | The model takes under 20 ms a frame (one frame at 50 fps) on the GPU or the NPU. While it runs flat out, the four AprilTag replays still hold 50 fps with the NUC under 60 % busy. That's a worst case: if the replays slow down only under it, the full test in step 9 decides *(proposed)* | [Step 3](#step-3--replay-roboteer-rumble-on-the-nuc) |
+| C12 | *(if needed)* **Recording** | Four cameras record a full match without breaking C3–C5 | [Step 9](#step-9--headroom-for-2027-extras-only-if-needed) |
 
 ---
 
@@ -267,6 +268,18 @@ pkill -f '__init__.py --config'      # stop them all
 6. **Try the replay tools on the robot's Mac mini** ([Code for the tests](#code-for-the-tests)): one
    replay instance, and the offline script on one recording. That also produces the Mac's half of the
    step 3 comparisons.
+7. **Export the object detection model to OpenVINO**, for the headroom check in step 3. The model is
+   `wave_fuel_detect`, which `configCenter` uses. OpenVINO needs the original `.pt` training weights,
+   because a CoreML model can't be converted back. On any machine with Ultralytics:
+
+   ```bash
+   yolo export model=wave_fuel_detect.pt format=openvino imgsz=640 half=True
+   ```
+
+   Copy the resulting `wave_fuel_detect_openvino_model/` folder to `~/Northstar/models/` on the NUC.
+   While you have the weights, note how the CoreML version was exported. Ultralytics says 32-bit
+   models don't run faster on the M4's Neural Engine, so a 32-bit export probably runs on the Mac's
+   GPU, which makes the Mac a weaker baseline than it looks.
 
 ---
 
@@ -296,8 +309,10 @@ branch, and add `sysstat smartmontools` to the packages.
 - **Pass:** `python -c "import aruco_max, pypylon, ntcore; print('ok')"` prints `ok`. That ticks the
   last box on #21, which can then merge.
 - **Record**, without blocking on it: does `clinfo` list the Arc GPU, and does `vainfo` list HEVC
-  encode? This settles the open question on Arrow Lake support in Intel's packages; it matters only
-  for [step 9](#step-9--headroom-for-2027-extras-only-if-needed).
+  encode? This settles the open question on Arrow Lake support in Intel's packages. The GPU matters
+  for the object detection check in step 3, and the encoder for recording in
+  [step 9](#step-9--headroom-for-2027-extras-only-if-needed). For the NPU, install its driver
+  ([3.2](NUC-PORT.md#32-intel-gpu-media-and-npu-stack)) and check that `/dev/accel/accel0` exists.
 
 ---
 
@@ -330,10 +345,30 @@ with `server_ip` in the replay configs set to the laptop.
    `cat /sys/devices/cpu_atom/cpus` (both kinds of efficiency core). If the detector time varies a lot
    between frames, or `fps_apriltags` won't hold 50, the scheduler may be putting pipelines on
    efficiency cores. Try pinning one instance with `taskset -c <performance cores>` and compare.
+5. **Object detection headroom (C11).** This needs no new code, only the model exported in step 0.7
+   and OpenVINO's `benchmark_app`, which comes with the `openvino` pip package
+   (`pip install openvino` in Northstar's venv). Start the four AprilTag replays and the measurement
+   kit as in 3.3, then run the model on each device in turn:
+
+   ```bash
+   M=models/wave_fuel_detect_openvino_model/wave_fuel_detect.xml
+   benchmark_app -m $M -d GPU -hint latency -t 120
+   benchmark_app -m $M -d NPU -hint latency -t 120
+   ```
+
+   Record each device's median latency. Compare the replays' `fps_apriltags`, their `Replay:`
+   skipped counts, `mpstat` busy, and `turbostat`'s `Bzy_MHz` with the 3.3 run without detection.
+   A drop in `Bzy_MHz` means the GPU is taking power from the CPU cores.
+
+   `benchmark_app` runs the model as fast as it can, which is harder than a detection camera capped
+   at 50 fps. Treat it as the worst case: if the AprilTag cameras hold up under it, they'll hold up
+   under the real detector. If they don't, that isn't yet a failure. The real test then waits for
+   the OpenVINO detector ([step 9](#step-9--headroom-for-2027-extras-only-if-needed)), and the NPU,
+   which leaves the CPU and GPU alone, becomes the likelier choice.
 
 **Go on if** parity passes and four instances at 50 fps leave the NUC well under 60 % busy. If the
 NUC can't keep up on replayed frames, real cameras won't do better. Stop and see
-[If a step fails](#if-a-step-fails).
+[If a step fails](#if-a-step-fails). If 2027 may need object detection, C11 should pass too.
 
 ---
 
@@ -428,10 +463,12 @@ Wire the converter and mount the NUC ([Phase 11](NUC-PORT.md#phase-11--putting-i
 
 Skip this unless 2027's game calls for object detection or match recording.
 
-- **Object detection.** Export the model with OpenVINO ([Phase 8](NUC-PORT.md#phase-8--object-detection-with-openvino),
-  steps 1–2; it needs the `.pt` weights). Run `benchmark_app` on the GPU and on the NPU **while the four
-  cameras run** as in step 5. Record its latency, and whether the AprilTag cameras' fps or latency
-  moves.
+- **Object detection.** The headroom check is in [step 3](#step-3--replay-roboteer-rumble-on-the-nuc).
+  If 2027 needs detection, write `OpenVINOObjectDetector`
+  ([Phase 8](NUC-PORT.md#phase-8--object-detection-with-openvino), steps 3–5) and check it against the
+  CoreML model on the same frames. Then run `configCenter` on the color camera alongside the four
+  AprilTag cameras for [test 11](NUC-PORT.md#phase-10--acceptance-tests). The color camera is a fifth
+  USB camera, so place it using the controller map from step 4.
 - **Recording.** The encoder check in [Phase 9](NUC-PORT.md#phase-9--match-recording-with-va-api) shows
   whether VA-API HEVC works. Measuring the real cost needs the `VideoWriter` change. For comparison,
   the Mac's encoders at Roboteer Rumble used about 15 % of a core each, and there are two per camera.
@@ -491,6 +528,7 @@ Fill in as you go. The Mac figures already here came from earlier measurements.
 | Package temperature, throttling (enclosure) | — | | C9 | |
 | Power draw, idle / full (W) | — | | C10 | |
 | Reboots while driving | — | | C10 | |
-| Object detection latency, GPU / NPU *(if needed)* | — | | C11 | |
-| Recording, 4 cameras *(if needed)* | | | C11 | |
+| Object detection latency (`benchmark_app`), GPU / NPU (ms) | — | | C11 | |
+| AprilTag replays during detection: fps, busy %, `Bzy_MHz` | — | | C11 | |
+| Recording, 4 cameras *(if needed)* | | | C12 | |
 | **Decision** | | | | |
