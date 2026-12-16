@@ -35,6 +35,7 @@ Further reading in this repo:
 | [`claude/webAppDesign.md`](claude/webAppDesign.md) | Design record — how Northstar behaves, every NT key, and *why* each decision was made. The most complete description of this system's runtime behaviour |
 | [`claude/MOVE-TO-HOME.md`](claude/MOVE-TO-HOME.md) | One-time migration of the deployment off `~/Documents` |
 | [`MacMiniPorts.md`](MacMiniPorts.md) | Physical port layout, front and back |
+| [`claude/NUC-PORT.md`](claude/NUC-PORT.md) | Plan for porting Northstar to an ASUS NUC 15 Pro running Ubuntu, the fallback if the Mac mini is not legal for 2027 |
 
 ---
 
@@ -328,7 +329,7 @@ Camera assignments as last recorded:
 | BL | daA1920-160um | 40708556 | 2 (`0x03200000`) |
 | BR | daA1920-160um | 40708542 | 0 (`0x01200000`) |
 | BCL | daA1280-54um | 24608727 | 3 (`0x02220000`) |
-| BCH | daA1920-160um | 40777399 | 1 (`0x00200000`) |
+| BCH | daA1920-160um | 40777404 | 1 (`0x00200000`) |
 
 #### `configCenter` — retained, not deployed
 
