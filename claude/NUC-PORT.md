@@ -1,7 +1,8 @@
 # Porting Northstar to the ASUS NUC 15 Pro
 
 **Status:** plan, not started. The Mac mini remains the competition coprocessor until the NUC
-passes the acceptance tests in [Phase 10](#phase-10--acceptance-tests).
+passes the acceptance tests in [Phase 10](#phase-10--acceptance-tests). The order to do the work and
+run the tests in, and the criteria for deciding, are in [NUC-EVALUATION.md](NUC-EVALUATION.md).
 
 **Why:** a new base Mac mini now lists at $899, over FRC's $600 per-item limit. If the Mac minis we
 already own are ruled illegal for 2027, or one fails and can't be replaced, we need a legal
@@ -712,7 +713,8 @@ Notes:
 
 ## Phase 10 — Acceptance tests
 
-The NUC replaces the Mac on the robot only after all of these pass. Record the results in this file.
+The NUC replaces the Mac on the robot only after all of these pass. [NUC-EVALUATION.md](NUC-EVALUATION.md)
+says when to run each one, and its Results table is where to record them.
 
 | # | Test | Pass criterion |
 | --- | --- | --- |

@@ -1,0 +1,456 @@
+# Is the NUC a viable replacement for the Mac mini?
+
+**Status:** not started. As of 2026-12-16 the RAM and SSD are due within a few days.
+
+**Goal:** decide, with measurements, whether the ASUS NUC 15 Pro can replace the M4 Mac mini as the
+robot's coprocessor for 2027. The outcome is one of **Go**, **Go with conditions**, or **No-go**
+([step 10](#step-10--decide)).
+
+This plan is the **order of work and the pass criteria**. The commands for installing and porting are
+in [NUC-PORT.md](NUC-PORT.md); each step below links to the phase it needs. Only the parts of the port
+that affect the decision happen before the decision. The dashboard ([Phase 7](NUC-PORT.md#phase-7--web-dashboard)),
+Linux power metrics ([4.7](NUC-PORT.md#47-power-metrics)), and the OpenVINO and VA-API code
+([Phases 8](NUC-PORT.md#phase-8--object-detection-with-openvino) and [9](NUC-PORT.md#phase-9--match-recording-with-va-api))
+wait for a Go, unless 2027 needs them ([step 9](#step-9--headroom-for-2027-extras-only-if-needed)).
+
+**Two kinds of input:**
+
+- **Replayed video from Roboteer Rumble.** It runs on both machines, and on the NUC before any camera
+  is connected. Because every run sees the same frames, it's the fair way to compare detection and
+  CPU cost between the Mac and the NUC.
+- **The real Basler cameras.** Only they can test USB: which ports share a host controller, link
+  speed, bandwidth, unplug and recovery, and boot.
+
+---
+
+## Contents
+
+- [What "viable" means](#what-viable-means)
+- [Ground rules](#ground-rules)
+- [Code to write before the tests](#code-to-write-before-the-tests)
+- [Measurement kit](#measurement-kit)
+- [Step 0 — Before the parts arrive](#step-0--before-the-parts-arrive)
+- [Step 1 — Assemble, BIOS and Ubuntu](#step-1--assemble-bios-and-ubuntu)
+- [Step 2 — Build Northstar](#step-2--build-northstar)
+- [Step 3 — Replay Roboteer Rumble on the NUC](#step-3--replay-roboteer-rumble-on-the-nuc)
+- [Step 4 — USB host controllers and the port map](#step-4--usb-host-controllers-and-the-port-map)
+- [Step 5 — Four real cameras](#step-5--four-real-cameras)
+- [Step 6 — Run unattended](#step-6--run-unattended)
+- [Step 7 — Reliability tests](#step-7--reliability-tests)
+- [Step 8 — On the robot](#step-8--on-the-robot)
+- [Step 9 — Headroom for 2027 extras (only if needed)](#step-9--headroom-for-2027-extras-only-if-needed)
+- [Step 10 — Decide](#step-10--decide)
+- [If a step fails](#if-a-step-fails)
+- [Results](#results)
+
+---
+
+## What "viable" means
+
+The NUC is viable if it meets every criterion below. Criteria marked *proposed* are starting points;
+change them before testing, not after.
+
+| # | Criterion | Pass | Measured in |
+| --- | --- | --- | --- |
+| C1 | **Legal** | Within the 2027 rules, including how a barebone plus separately bought RAM and SSD is valued | [Step 0](#step-0--before-the-parts-arrive) |
+| C2 | **Detection parity** | Replaying the same frames, the NUC finds the same tags as the Mac in at least 99.9 % of frames, with corners within 0.1 px *(proposed)* | [Step 3](#step-3--replay-roboteer-rumble-on-the-nuc) |
+| C3 | **Throughput** | Four cameras each hold 50 fps (at least 49 averaged over 30 minutes) with tags in view | [Steps 5](#step-5--four-real-cameras), [7](#step-7--reliability-tests) |
+| C4 | **CPU headroom** | Whole machine under 60 % busy with four cameras, recording off ([test 2](NUC-PORT.md#phase-10--acceptance-tests)) | [Steps 3](#step-3--replay-roboteer-rumble-on-the-nuc), [5](#step-5--four-real-cameras) |
+| C5 | **Latency** | Median `latencySecs` on the robot no more than 10 ms above the Mac's, measured in the same session *(proposed)* | [Steps 5](#step-5--four-real-cameras), [8](#step-8--on-the-robot) |
+| C6 | **USB** | Every camera stays at 5 Gb/s, with no more grab failures than the Mac has on the same cameras | [Steps 4](#step-4--usb-host-controllers-and-the-port-map), [5](#step-5--four-real-cameras) |
+| C7 | **Boots unattended** | 20 of 20 power cuts come back publishing, with no keyboard or monitor, before the robot code is ready | [Step 7](#step-7--reliability-tests) |
+| C8 | **Recovers** | An unplugged camera is back within 10 s of being plugged in, the other cameras keep running, and a port cycle brings a camera back | [Step 7](#step-7--reliability-tests) |
+| C9 | **Thermals** | No sustained throttling in the robot's enclosure over 30 minutes | [Step 8](#step-8--on-the-robot) |
+| C10 | **Power** | No reboots during hard driving and pushing, powered through the DC-DC converter | [Step 8](#step-8--on-the-robot) |
+| C11 | *(if needed)* **Extras** | Object detection and recording fit alongside four cameras without breaking C3–C5 | [Step 9](#step-9--headroom-for-2027-extras-only-if-needed) |
+
+---
+
+## Ground rules
+
+- **Run the same Northstar commit on both machines.** Until #21 merges, that's the
+  `linux-platform-guards` branch. It doesn't change the Mac's default behavior, and the Mac has
+  already run it.
+- **Only one machine at a time publishes a given camera's `device_id`.** Keep the Mac at `10.30.61.10`
+  and give the NUC `10.30.61.11` ([2.3](NUC-PORT.md#23-network)). Before running a camera's instance on
+  the NUC, stop it on the Mac, and start it again afterwards:
+
+  ```bash
+  launchctl unload ~/Library/LaunchAgents/org.team3061.northstar.configBL.plist   # stop on the Mac
+  launchctl load ~/Library/LaunchAgents/org.team3061.northstar.configBL.plist     # restore
+  ```
+
+- **Compare in the same session.** The NT time offset is measured once per connection (#14), so
+  latency from two different days isn't comparable. Measure the Mac and the NUC back to back.
+- **Record each result** in the [Results](#results) table with the date and commit.
+
+---
+
+## Code to write before the tests
+
+Most of the evaluation needs no new code. Three pieces do; ask Claude to write each before the step
+that needs it.
+
+| Code | Needed by | Notes |
+| --- | --- | --- |
+| **Replay capture** (`capture_impl: "replay"`) | [Step 3](#step-3--replay-roboteer-rumble-on-the-nuc) | Feeds a recording into the pipeline as if it came from the camera |
+| **Offline replay script** (`tools/replay_detections.py`) | [Step 3](#step-3--replay-roboteer-rumble-on-the-nuc) | Runs every frame of a recording through the detector and pose estimator and writes a CSV, for exact comparisons |
+| **Unattended operation**: launchers, port reset, systemd unit, perf monitor | [Step 6](#step-6--run-unattended) | [NUC-PORT 5.2, 5.3, 6 and 4.8](NUC-PORT.md#phase-5--usb-port-map-and-camera-reset). Needs the port paths from [step 4](#step-4--usb-host-controllers-and-the-port-map) |
+
+### The replay capture
+
+A new `ReplayCapture` in [Capture.py](../pipeline/Capture.py), next to `SimCapture` from #26. A replay
+instance runs the whole pipeline as deployed: config from NetworkTables, detection, pose estimation,
+publishing and the stream server. Only the frames come from a file.
+
+- **Config keys** in a replay config JSON (new folder `cameras/robots/replay/`, one per camera, copied
+  from `competition/`):
+  - `replay_file`: the recording to play.
+  - `replay_camera_id`: the serial of the camera **that recorded the footage**, used to pick its
+    calibration in place of the `camera_id` the robot publishes. This matters: at Roboteer Rumble, BCL
+    was camera 24608715, not today's 24608727.
+  - `replay_repeat`: how many times to deliver each frame. Playback always runs in real time at the
+    recorded 25 fps. With 2, each frame arrives twice, 20 ms apart, so the pipeline gets 50 frames a
+    second, as it does from a camera. With 1 it gets 25.
+- **Frames** are converted to grayscale, because the cameras are mono, and delivered at the
+  recording's size. The cropped cameras' principal-point shift (#18) has to come out the same as it
+  does for a live camera; check this against `SimCapture`, which already handles it.
+- **Timestamps** use the NT clock when each frame is read, as a live camera's do (#14).
+- **Loops** at the end of the file.
+- **A repeated frame costs as much as a new one.** `aruco_max` and the pose estimator keep nothing
+  from one frame to the next; there's no tracking. The AprilTag worker also copies a frame before
+  drawing the stream overlay on it, so a repeated frame arrives clean. The only difference is that a
+  repeat may still be in the CPU cache, which saves little, because detection reads each frame many
+  times anyway. A repeat costs the same as its original, so the average cost per frame comes from the
+  match's real content.
+- **Decode cost.** OpenCV decodes HEVC in software, which a live camera doesn't need. Each recorded
+  frame is decoded once however many times it's repeated, so with `replay_repeat: 2` decoding costs
+  half what double-speed playback would. To subtract it, run each replay once with
+  `apriltags_enable: false`, then once with detection on.
+- **Real time keeps the timing honest.** Because playback isn't sped up, the robot-side poses and
+  `latencySecs` follow the match as it happened, and can be compared with the q2 wpilog.
+
+### The offline replay script
+
+`python tools/replay_detections.py --video <file> --camera-id <serial> --layout <tag layout json>
+--out <csv>`. It decodes every frame in order, with no NetworkTables and no frame dropping, runs
+`aruco_max` and the pose estimator, and writes one row per frame: frame index, tag IDs, corners, pose,
+and the time the detector took. Diffing the CSVs from two runs gives detection parity exactly.
+Averaging the detector times gives the compute cost with decoding left out.
+
+### Which footage
+
+Roboteer Rumble's **qualification match 2 (q2)** is the only match with raw recordings from all four
+cameras running together. All four recorded from 09:10:13 until about 09:15:00, when BR and BCH hung
+in the USB fault described in #19. Use the first 280 s.
+
+| Camera | File (in `Roboteer Rumble/Northstar/videos/`) | Serial at the event | Size |
+| --- | --- | --- | --- |
+| BR | `northstar_BR_20261024_091013_raw_iltrr_q2.mkv` | 40708542 | 1920 × 1200 |
+| BL | `northstar_BL_20261024_091013_raw_iltrr_q2.mkv` | 40708556 | 1920 × 1200 |
+| BCL | `northstar_BCL_20261024_091013_raw_iltrr_q2.mkv` | **24608715** | 1280 × 960 |
+| BCH | `northstar_BCH_20261024_091013_raw_iltrr_q2.mkv` | 40777404 | 1920 × 1200 |
+
+All four are HEVC at 25 fps. The robot stopped them abruptly, so the files have no duration in the
+header and ffmpeg warns `File ended prematurely`; read them from the start. The matching robot log is
+`akit_26-10-24_14-10-26_iltrr_q2.wpilog`, which is the Mac's live baseline for the same match.
+
+**The replayed frames aren't exactly what the camera saw.** They were HEVC-compressed at 25 fps, while
+the Mac processed the uncompressed 50 fps stream. That's fine for comparing machines, because both
+replay the same frames. It isn't a way to check the live Mac's detections frame by frame.
+
+---
+
+## Measurement kit
+
+Install once ([step 2](#step-2--build-northstar)): `sudo apt install -y sysstat smartmontools`.
+
+Start these together for a timed run. This example runs 30 minutes, 360 samples 5 s apart:
+
+```bash
+mkdir -p ~/eval && cd ~/eval && T=$(date +%m%d-%H%M)
+pidstat -u -C python3 5 360 > pidstat-$T.log &       # CPU per process; "Average:" lines are the result
+mpstat 5 360 > mpstat-$T.log &                       # whole machine; busy = 100 - %idle
+sudo turbostat --quiet --show PkgWatt,PkgTmp,Busy%,Bzy_MHz -i 5 -n 360 > turbostat-$T.log &
+( for n in $(seq 360); do
+    for d in /sys/bus/usb/devices/*; do
+      [ "$(cat $d/idVendor 2>/dev/null)" = 2676 ] && echo "$(date +%T) $(cat $d/serial) $(cat $d/speed)"
+    done; sleep 5
+  done ) > usb-speed-$T.log &
+```
+
+Afterwards:
+
+```bash
+awk '$3 != 5000' ~/eval/usb-speed-$T.log      # any camera that fell back from 5 Gb/s
+grep -h -E 'Grab Failed|Grab Result is None|restarting|Alarm clock|Device has been removed' \
+  ~/Northstar/logs/config*.log | tail -n 50
+```
+
+`pidstat` and `top` count 100 % per core, so the four cameras' total can exceed 100 %. Compare whole
+machines with `mpstat`'s busy percentage, because the NUC has 14 cores and the Mac has 10.
+
+**On the robot side**, open the robot's log in AdvantageScope. Per camera, under
+`/AdvantageKit/Vision/<location>/`, read `AprilTags/Fps`, and `latencySecs` inside
+`PoseObservations`. The struct layout is in
+[webAppDesign.md §7.3.2](webAppDesign.md#732-decoding-poseobservation).
+
+**Running instances by hand**, before [step 6](#step-6--run-unattended) adds systemd. Without the
+launcher there's no automatic restart, so rerun an instance if it exits (for example when the robot
+code restarts):
+
+```bash
+cd ~/Northstar && source venv/bin/activate && mkdir -p logs
+for i in BR BL BCL BCH; do
+  nohup python3 __init__.py --config cameras/robots/competition/config$i.json \
+    >> logs/config${i}Out.log 2>> logs/config${i}Error.log &
+done
+pkill -f '__init__.py --config'      # stop them all
+```
+
+---
+
+## Step 0 — Before the parts arrive
+
+1. **Ask the FRC Q&A** how a barebone plus separately bought RAM and SSD is valued (C1). Then check the
+   2027 game manual's cost and coprocessor rules at kickoff. The same rules also decide whether the Mac
+   mini is still legal.
+2. **Collect the Mac baseline from Roboteer Rumble q2.** The CPU figures are already in the
+   [Results](#results). From the q2 wpilog, add each camera's average `AprilTags/Fps` and its median
+   and 95th-percentile `latencySecs`.
+3. **Time the Mac's boot** on the robot. Start a stopwatch when you switch the robot on. Note when the
+   Driver Station shows robot code, and when every camera's `Vision/<location>/ReceivingFrames` turns
+   true. C7 compares the NUC with these times.
+4. **Order the 19 V DC-DC converter** and a barrel plug that fits the NUC
+   ([Phase 11](NUC-PORT.md#phase-11--putting-it-on-the-robot)). It's the longest lead item and isn't
+   needed until [step 8](#step-8--on-the-robot).
+5. **Gather** a USB stick with Ubuntu Server 24.04 LTS, a monitor and keyboard for the install, an
+   Ethernet cable, and camera cables that fit the NUC's ports: Type-A to Micro-B, and USB-C to Micro-B
+   for the Thunderbolt ports.
+6. **Have the replay capture and offline script written** and tried on the Mac, so they're ready for
+   [step 3](#step-3--replay-roboteer-rumble-on-the-nuc).
+
+---
+
+## Step 1 — Assemble, BIOS and Ubuntu
+
+Follow [Phase 1](NUC-PORT.md#phase-1--hardware-and-bios) and [Phase 2](NUC-PORT.md#phase-2--install-and-harden-ubuntu).
+Then check:
+
+| Check | Command | Expect |
+| --- | --- | --- |
+| Both DIMMs at full speed | `sudo dmidecode -t memory \| grep -E 'Locator\|Size\|Configured Memory Speed'` | Two 8 GB modules at 5600 MT/s |
+| SSD health (it may be old stock) | `sudo smartctl -a /dev/nvme0` | Percentage Used, Power On Hours and Media and Data Integrity Errors all near 0 |
+| HWE kernel | `uname -r` | 6.11 or later, not 6.8 |
+| USB buffer | `cat /sys/module/usbcore/parameters/usbfs_memory_mb` | `1000` |
+| Wireless off | `rfkill list`; `ip link` | Nothing listed; no `wl*` interface |
+| Power-on after power loss | Pull the power cord while it's running, then plug it back in | It boots without the power button |
+
+Optional: one overnight pass of MemTest86 from a USB stick, since the memory came through a reseller.
+
+---
+
+## Step 2 — Build Northstar
+
+Follow [Phase 3](NUC-PORT.md#phase-3--toolchain-and-python-environment) on the `linux-platform-guards`
+branch, and add `sysstat smartmontools` to the packages.
+
+- **Pass:** `python -c "import aruco_max, pypylon, ntcore; print('ok')"` prints `ok`. That ticks the
+  last box on #21, which can then merge.
+- **Record**, without blocking on it: does `clinfo` list the Arc GPU, and does `vainfo` list HEVC
+  encode? This settles the open question on Arrow Lake support in Intel's packages; it matters only
+  for [step 9](#step-9--headroom-for-2027-extras-only-if-needed).
+
+---
+
+## Step 3 — Replay Roboteer Rumble on the NUC
+
+No cameras are needed. Copy the four q2 recordings to `~/replay/` on the NUC.
+
+**NT server:** use the robot on its cart, with the Mac's four instances stopped. It publishes each
+camera's config and the field layout, and its log captures `latencySecs`. The alternative is 3061-lib
+running in simulation on a laptop ([webAppDesign.md §14.1](webAppDesign.md#141-test-fixture-simulation-plus-a-real-camera)),
+with `server_ip` in the replay configs set to the laptop.
+
+1. **One instance.** Replay BL with `replay_repeat: 1`. The Out log should say `aruco_max adaptive threshold: CPU`,
+   the stream should show at `http://10.30.61.11:8004/stream.mjpg`, and `fps_apriltags` should read
+   about 25.
+2. **Detection parity (C2).** Run the offline script on all four recordings three times: on the
+   robot's Mac mini (Metal), on the same Mac with `NORTHSTAR_ARUCO_CPU=1`, and on the NUC. A dev Mac
+   won't do, because `aruco_max` doesn't load there (#25). Diff the CSVs. This also settles
+   "Verify parity" in [NUC-PORT 4.1](NUC-PORT.md#41-aruco_max-cpu-threshold-path). Use the 2026 tag
+   layout the robot used at the event.
+3. **Compute cost (C4, first estimate).** From the same runs, compare the average detector time per
+   frame on each machine. Then run four replay instances with `replay_repeat: 2` (50 fps each) for
+   10 minutes on the NUC, with the
+   [measurement kit](#measurement-kit) running. Do it twice, once with detection off and once with it
+   on; the difference is the detection cost. Repeat on the Mac.
+4. **Where the work runs.** The 225H has 4 performance cores, 8 efficiency cores and 2 low-power
+   efficiency cores. List them with `cat /sys/devices/cpu_core/cpus` (performance) and
+   `cat /sys/devices/cpu_atom/cpus` (both kinds of efficiency core). If the detector time varies a lot
+   between frames, or `fps_apriltags` won't hold 50, the scheduler may be putting pipelines on
+   efficiency cores. Try pinning one instance with `taskset -c <performance cores>` and compare.
+
+**Go on if** parity passes and four instances at 50 fps leave the NUC well under 60 % busy. If the
+NUC can't keep up on replayed frames, real cameras won't do better. Stop and see
+[If a step fails](#if-a-step-fails).
+
+---
+
+## Step 4 — USB host controllers and the port map
+
+This needs the real cameras. Follow [Phase 5.1](NUC-PORT.md#51-map-the-ports):
+
+1. With nothing plugged in, run `lsusb -t`. Record **how many xHCI host controllers** there are and
+   which bus belongs to each.
+2. Plug one camera into each of the six USB 3 ports in turn. Record the port's SuperSpeed and
+   High-Speed paths, its controller, and the speed the camera negotiates.
+3. Write it up as `NUCPorts.md`, in the format of [MacMiniPorts.md](../MacMiniPorts.md).
+4. **Choose the camera-to-port assignment.** Spread the cameras across controllers, and give BCL,
+   the busiest camera, the least-shared one. Check that every cable end fits the port it's assigned.
+5. **One live camera.** With the robot on its cart, stop the Mac's instance for BL, move BL's cable to
+   the NUC and run `configBL` by hand. Pass: 50 fps, `speed` = `5000`, and tags detected on the stream.
+
+---
+
+## Step 5 — Four real cameras
+
+Move all four cameras to the NUC on the ports from step 4, and stop all four of the Mac's instances.
+Put tags in view of every camera; detection cost depends on what's in view. Run for 30 minutes by hand
+with the [measurement kit](#measurement-kit), and leave the dashboard streams closed.
+
+- **C3:** every camera at 50 fps throughout.
+- **C4:** `mpstat` busy under 60 %. Compare with [step 3](#step-3--replay-roboteer-rumble-on-the-nuc)'s
+  replay figure; the difference is what pylon and USB cost.
+- **C6:** no camera below 5000 in the USB speed log, and grab failures no worse than on the Mac.
+  The Mac logged `Payload data has been discarded … insufficient bandwidth` on BL during Roboteer
+  Rumble, so count those on both machines.
+- **C5:** move the four cables back to the Mac and run the same 10 minutes there, so the latency
+  comparison comes from the same session.
+
+**If the controllers are shared** and a camera loses frames, try another assignment from step 4
+before concluding anything.
+
+---
+
+## Step 6 — Run unattended
+
+Now write and install the unattended-operation code: launchers with the OS `case` around the reset,
+`ns-usb-port-cycle`, the `northstar@` systemd unit, and the Linux perf monitor
+([NUC-PORT 5.2, 5.3, 6, 4.8](NUC-PORT.md#phase-5--usb-port-map-and-camera-reset)). Use the port paths
+from `NUCPorts.md`.
+
+Check that the error logs show no pylon thread-priority warnings. The unit's `LimitRTPRIO` lets the grab
+threads run at real-time priority, which they couldn't do in the hand-run tests.
+
+Then repeat the 30-minute run from [step 5](#step-5--four-real-cameras) under systemd. This is the
+formal [test 2](NUC-PORT.md#phase-10--acceptance-tests); its figures go in the Results.
+
+---
+
+## Step 7 — Reliability tests
+
+Under systemd, on the bench:
+
+| Test | How | Pass |
+| --- | --- | --- |
+| **Cold boot (C7)**, [test 1](NUC-PORT.md#phase-10--acceptance-tests) | Cut power at the wall 20 times. Time each boot as in step 0.3; `systemd-analyze` shows where the time goes | 20 of 20 come back publishing, before the robot code is ready |
+| **Unplug (C8)**, test 5 | Pull one camera for 30 s mid-run, then plug it back in. Repeat for each camera | Back within 10 s of being plugged in; the other cameras' logs show no `restarting` and their fps doesn't dip |
+| **Port cycle (C8)**, test 6 | `sudo ns-usb-port-cycle <path>` on each camera's port while it streams | Camera drops off and returns every time. If the port's `disable` file doesn't exist, note it; that changes the reset design ([5.2](NUC-PORT.md#52-reset-script-replaces-reenumerate)) |
+| **Live tuning**, test 8 | Change `camera_exposure` and `camera_gain` from the robot | Applied without a restart, as on the Mac |
+| **NT restart** | Restart the robot code | Each instance restarts once and resumes publishing, as on the Mac |
+
+The hung-but-attached camera from #19 can't be reproduced on demand, so it isn't tested here.
+
+---
+
+## Step 8 — On the robot
+
+Wire the converter and mount the NUC ([Phase 11](NUC-PORT.md#phase-11--putting-it-on-the-robot)).
+
+1. **Power draw.** With an inline meter on the converter's output, run four cameras and record the
+   watts, both at idle and at full load. Check that the converter is rated well above the full-load
+   figure.
+2. **Thermals (C9).** Run the 30-minute load with the enclosure closed and `turbostat` logging.
+   `Bzy_MHz` falling under steady load, or `PkgTmp` near 100 °C, means throttling.
+3. **Pose parity on the field.** Park the robot facing several tags. Log 60 s with the Mac, then move
+   the four cables and log 60 s with the NUC. In AdvantageScope compare `RobotPosesAccepted` (mean and
+   spread) and the accepted and rejected counts. Also compare median `latencySecs` (C5).
+4. **Brownout (C10).** Drive hard, then push against a wall or another robot. Afterwards,
+   `journalctl --list-boots` should show no new boot, and the Driver Station log shows how low the
+   battery went. The 9 V minimum input of the candidate converters is the risk to watch.
+5. **A full practice session** with the NUC as the only coprocessor. Afterwards, check the logs for
+   restarts, grab failures and USB speed drops.
+
+---
+
+## Step 9 — Headroom for 2027 extras (only if needed)
+
+Skip this unless 2027's game calls for object detection or match recording.
+
+- **Object detection.** Export the model with OpenVINO ([Phase 8](NUC-PORT.md#phase-8--object-detection-with-openvino),
+  steps 1–2; it needs the `.pt` weights). Run `benchmark_app` on the GPU and on the NPU **while the four
+  cameras run** as in step 5. Record its latency, and whether the AprilTag cameras' fps or latency
+  moves.
+- **Recording.** The encoder check in [Phase 9](NUC-PORT.md#phase-9--match-recording-with-va-api) shows
+  whether VA-API HEVC works. Measuring the real cost needs the `VideoWriter` change. For comparison,
+  the Mac's encoders at Roboteer Rumble used about 15 % of a core each, and there are two per camera.
+
+---
+
+## Step 10 — Decide
+
+Fill in the [Results](#results) and choose:
+
+- **Go.** Finish the port: dashboard, power metrics, the README's "Bringing up a NUC" section, and
+  whichever extras 2027 needs. Keep both platforms working, so either machine can go on the robot.
+  Update the status line in [NUC-PORT.md](NUC-PORT.md).
+- **Go with conditions.** Viable once something specific changes: a different converter, more cooling,
+  pinned cores, a different port assignment. List each condition and retest it.
+- **No-go.** Record which criterion failed and by how much. The fallbacks are another coprocessor, or
+  splitting the cameras across two machines. Each camera is its own process talking to
+  NetworkTables, so a split needs almost no code.
+
+---
+
+## If a step fails
+
+| Symptom | Check first |
+| --- | --- |
+| A camera holds less than 50 fps while CPU is available | Controller sharing: try another assignment from step 4. Look for `Payload data has been discarded` in that camera's log |
+| Grabs fail intermittently under load | `usbfs_memory_mb` isn't `1000` ([2.2](NUC-PORT.md#22-robot-specific-hardening)) |
+| A camera negotiates 480 instead of 5000 | The cable or port; try the same cable on another port |
+| High CPU, or detector time varies a lot from frame to frame | Efficiency-core scheduling ([step 3.4](#step-3--replay-roboteer-rumble-on-the-nuc)); the BIOS performance mode; `energy_performance_preference` set to `performance` |
+| High latency with normal CPU | Compare with the Mac in the same session (#14); a stream left open in a browser costs CPU |
+| Doesn't come back after a power cut | BIOS *After Power Failure*; `GRUB_RECORDFAIL_TIMEOUT=0` |
+| Throttling in the enclosure | The fan profile in the BIOS; airflow around the intake |
+| Reboots while driving | The converter's minimum input voltage against the battery's low point in the DS log |
+
+---
+
+## Results
+
+Fill in as you go. The Mac figures already here came from earlier measurements.
+
+| Measurement | Mac mini (M4) | NUC 15 Pro | Criterion | Date, commit |
+| --- | --- | --- | --- | --- |
+| CPU, 4 cameras, Metal, recording off (match) | 171 % total, 22 % busy | — | | 2026-10 |
+| CPU, 3 cameras, CPU threshold (field) | 194 % total (57–71 % each), 25 % busy | — | | 2026-12-02 |
+| CPU, 4 cameras, Metal, recording on (Roboteer Rumble q2) | 42–47 % each, 177 % total; encoders ≈15 % each; 33 % busy | — | | 2026-10-24 |
+| Detection parity on replayed q2 | Metal vs CPU: | NUC vs Mac: | C2 | |
+| Detector time per frame, replayed q2 (ms) | | | | |
+| Replay, 4 × 50 fps, detection cost (busy %) | | | C4 | |
+| Live, 4 cameras, 30 min: fps per camera | | | C3 | |
+| Live, 4 cameras, 30 min: busy % | | | C4 | |
+| Median / p95 `latencySecs` | | | C5 | |
+| USB speed drops; grab failures | | | C6 | |
+| Host controllers; camera-to-port assignment | — | | C6 | |
+| Boot to publishing (s); robot code ready (s) | | | C7 | |
+| Cold boots that came back | — | / 20 | C7 | |
+| Unplug recovery (s); port cycle works | | | C8 | |
+| Package temperature, throttling (enclosure) | — | | C9 | |
+| Power draw, idle / full (W) | — | | C10 | |
+| Reboots while driving | — | | C10 | |
+| Object detection latency, GPU / NPU *(if needed)* | — | | C11 | |
+| Recording, 4 cameras *(if needed)* | | | C11 | |
+| **Decision** | | | | |

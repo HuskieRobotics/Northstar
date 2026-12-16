@@ -36,6 +36,7 @@ Further reading in this repo:
 | [`claude/MOVE-TO-HOME.md`](claude/MOVE-TO-HOME.md) | One-time migration of the deployment off `~/Documents` |
 | [`MacMiniPorts.md`](MacMiniPorts.md) | Physical port layout, front and back |
 | [`claude/NUC-PORT.md`](claude/NUC-PORT.md) | Plan for porting Northstar to an ASUS NUC 15 Pro running Ubuntu, the fallback if the Mac mini is not legal for 2027 |
+| [`claude/NUC-EVALUATION.md`](claude/NUC-EVALUATION.md) | Step-by-step evaluation of the NUC against the Mac mini: what to measure, pass criteria, and results |
 
 ---
 
