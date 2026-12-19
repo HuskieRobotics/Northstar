@@ -1,0 +1,20 @@
+{
+  "device_id": "northstar_BCH",
+  "server_ip": "10.30.61.2",
+  "apriltags_stream_port": 8008,
+  "objdetect_stream_port": 8009,
+  "capture_impl": "replay",
+  "apriltag_max_fps": 50,
+  "obj_detect_model": "models/coral_v1_grayscale.mlmodel",
+  "obj_detect_max_fps": 50,
+  "apriltags_enable": true,
+  "objdetect_enable": false,
+  "tagangle_enable": false,
+  "powermetrics_enable": false,
+  "video_folder": "./videos/",
+  "replay_file": "replay/northstar_BCH_20261024_091013_raw_iltrr_q2.mkv",
+  "replay_camera_id": "40777404",
+  "replay_repeat": 2,
+  "replay_start_s": 250,
+  "replay_preload_s": 20
+}
