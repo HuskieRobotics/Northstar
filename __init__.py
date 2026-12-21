@@ -138,6 +138,11 @@ if __name__ == "__main__":
         # OS keeps adjusting. The two drift apart for as long as the process
         # runs, which pushed observation timestamps ahead of the server's time.
         timestamp = ntcore._now() / 1000000.0
+        # A simulated camera knows when its frame was captured: the moment of
+        # the robot pose it was drawn from. A real one gives None here.
+        capture_timestamp = capture.get_capture_timestamp() if success else None
+        if capture_timestamp is not None:
+            timestamp = capture_timestamp
         # get a time string with current date and time with seconds
         timeString = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(timestamp))
 
