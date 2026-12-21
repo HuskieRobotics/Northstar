@@ -12,8 +12,10 @@ import cv2
 import time
 import ntcore
 import numpy
-from typing import Union
+from typing import Dict, Union
 from config.config import ConfigStore, LocalConfig, RemoteConfig, sanitize_camera_id, update_camera_matrix
+from config.tag_layout import parse_tag_layout
+from wpimath.geometry import Pose3d
 
 
 class ConfigSource:
@@ -110,7 +112,8 @@ class NTConfigSource(ConfigSource):
     _camera_balance_red_sub: ntcore.DoubleSubscriber
     _camera_balance_blue_sub: ntcore.DoubleSubscriber 
     _fiducial_size_m_sub: ntcore.DoubleSubscriber
-    _tag_layout_sub: ntcore.DoubleSubscriber
+    _tag_layout_sub: ntcore.StringSubscriber
+    _tag_layout_json: Union[str, None] = None  # The tag_layout string last parsed
     _is_recording_sub: ntcore.BooleanSubscriber
     _timestamp_sub: ntcore.IntegerSubscriber
     _event_name_sub: ntcore.StringSubscriber
@@ -166,14 +169,29 @@ class NTConfigSource(ConfigSource):
         config_store.remote_config.camera_balance_red = self._camera_balance_red_sub.get()
         config_store.remote_config.camera_balance_blue = self._camera_balance_blue_sub.get()
         config_store.remote_config.fiducial_size_m = self._fiducial_size_m_sub.get()
-        try:
-            config_store.remote_config.tag_layout = json.loads(self._tag_layout_sub.get())
-        except:
-            config_store.remote_config.tag_layout = None
-            pass
+        # Parse the layout only when it changes: it arrives as one JSON string
+        # and is the same on every loop, and a problem with it is logged once.
+        tag_layout_json = self._tag_layout_sub.get()
+        if tag_layout_json != self._tag_layout_json:
+            self._tag_layout_json = tag_layout_json
+            config_store.remote_config.tag_layout = self._parse_tag_layout(tag_layout_json, timeString)
         config_store.remote_config.is_recording = self._is_recording_sub.get()
         config_store.remote_config.timestamp = self._timestamp_sub.get()
         config_store.remote_config.event_name = self._event_name_sub.get()
         config_store.remote_config.match_type = self._match_type_sub.get()
         config_store.remote_config.match_number = self._match_number_sub.get()
         config_store.remote_config.throttle_fps = self._throttle_fps_sub.get()
+
+    @staticmethod
+    def _parse_tag_layout(tag_layout_json: str, timeString: str) -> Union[Dict[int, Pose3d], None]:
+        """Parse tag_layout, logging the result. None means no usable layout."""
+        if tag_layout_json == "":
+            print(timeString, "No tag layout from the robot yet; camera poses are not published without one")
+            return None
+        try:
+            tag_layout = parse_tag_layout(tag_layout_json)
+        except ValueError as e:
+            print(timeString, f"Error: {e}. Camera poses are not published until the robot sends a usable layout.")
+            return None
+        print(timeString, "Loaded tag layout with", len(tag_layout), "tags")
+        return tag_layout
