@@ -166,7 +166,8 @@ after its `device_id`.
   `camera_balance_red/blue`, `fiducial_size_m`, `tag_layout`, `is_recording`, `timestamp`,
   `event_name`, `match_type`, `match_number`, `throttle_fps`
 - **Publishes** (`/{device_id}/output/…`): `observations`, `demo_observations`,
-  `objdetect_observations`, `fps_apriltags`, `fps_objdetect`, `power_metrics`
+  `objdetect_observations`, `fps_apriltags`, `fps_objdetect`, `power_metrics`, `time_synced`,
+  `time_sync_correction`, `time_sync_rtt`
 
 `power_metrics` is a 4-element double array: `[cpu_power_mW, gpu_power_mW, ane_power_mW,
 pressure_level]` where pressure is `0=Nominal, 1=Fair, 2=Serious, 3=Critical, -1=Unknown`.
