@@ -534,6 +534,21 @@ Two earlier findings, kept because the code paths still exist:
 Subscribed values are **not** available immediately after subscribing. `get_frame` needs a guard for
 an empty `camera_id` and must return early rather than trying to open a camera with no id.
 
+### Frame timestamps
+
+Frames are stamped with ntcore's clock (`ntcore._now()`), not `time.time()`, because ntcore converts
+a published timestamp to the robot's time using an offset measured against its own clock. ntcore
+measures that offset only once per connection, so it is off by any delay on that one ping and drifts
+by tens of milliseconds an hour. [`output/TimeSyncClient.py`](output/TimeSyncClient.py) measures it
+again every second with PhotonVision's time sync protocol (UDP port 5810) and corrects each
+timestamp before publishing.
+
+The robot has to run photonlib's `TimeSyncServer`; 3061-lib's `VisionIONorthstar` starts it. If the
+robot doesn't answer, Northstar falls back on ntcore's offset and publishes
+`/{device_id}/output/time_synced` as false, and 3061-lib raises an alert.
+`/{device_id}/output/time_sync_correction` is how far ntcore's offset is off, in seconds, and
+`time_sync_rtt` is the round trip of the last ping.
+
 ### Calibration is gated
 
 Publishing lives inside `if config.local_config.has_calibration:` in `__init__.py`. A camera without

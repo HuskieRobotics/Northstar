@@ -21,6 +21,7 @@ from config.ConfigSource import CalibrationConfigSource, ConfigSource, FileConfi
 from objdetect_worker import objdetect_worker
 from output.OutputPublisher import NTOutputPublisher, OutputPublisher
 from output.StreamServer import MjpegServer, StreamServer
+from output.TimeSyncClient import TimeSyncClient
 from output.overlay_util import *
 from output.VideoWriter import FFmpegVideoWriter, VideoWriter
 from pipeline.Capture import CAPTURE_IMPLS, exit_for_restart
@@ -51,7 +52,8 @@ if __name__ == "__main__":
     local_config_source.update(config)
 
     capture = CAPTURE_IMPLS[config.local_config.capture_impl]()
-    output_publisher: OutputPublisher = NTOutputPublisher()
+    time_sync = TimeSyncClient(config.local_config.server_ip, config.local_config.device_id)
+    output_publisher: OutputPublisher = NTOutputPublisher(time_sync)
     video_writer: VideoWriter = FFmpegVideoWriter()
     calibration_session = CalibrationSession()
     calibration_session_server: Union[StreamServer, None] = None
@@ -84,6 +86,7 @@ if __name__ == "__main__":
 
     ntcore.NetworkTableInstance.getDefault().setServer(config.local_config.server_ip)
     ntcore.NetworkTableInstance.getDefault().startClient4(config.local_config.device_id)
+    time_sync.start()
 
     if config.local_config.powermetrics_enable:
         # Power metrics configuration
