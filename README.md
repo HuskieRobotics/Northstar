@@ -449,7 +449,7 @@ the most common silent failure — the dashboard has a dedicated indicator for i
 
 `aruco_max` refines each tag corner with `cv::cornerSubPix`, which pulls corners toward the middle of
 the tag. The tag looks small, so camera poses come out too far from the tags. On the Roboteer Rumble
-recordings, the corners sit about 0.4–0.8 px inside where an edge-based fit puts them. Issue
+recordings, `aruco_max`'s corners sit about 0.45–0.55 px inside where an edge-based fit puts them. Issue
 [#27](https://github.com/HuskieRobotics/Northstar/issues/27) has the measurements and what is left
 to check before relying on the fix.
 
@@ -462,8 +462,8 @@ undistorted with the calibration, and takes each corner as the intersection of t
   than 2 px or half a cell, and always without a calibration.
 - In Python it costs about 1 ms per tag.
 
-On the recordings, multi-tag poses fit the field layout about 3× better with it: a median
-reprojection error of 0.18–0.19 px, against 0.56–0.68 px with `subpix`. The robot-to-camera
+On the recordings from all four cameras, multi-tag poses fit the field layout about 2–3× better with
+it: a median reprojection error of 0.19–0.46 px, against 0.50–0.82 px with `subpix`. The robot-to-camera
 transforms were measured with `subpix`, so re-measure them after switching a camera.
 
 ### Testing capture outside Northstar

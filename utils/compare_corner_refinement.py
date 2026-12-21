@@ -2,8 +2,8 @@
 
 Recordings have no ground truth, so this reports two things for each video:
 
-- how far cornerSubPix, as aruco_max runs it, puts each corner from the
-  edge-line corner, toward the tag's center (negative is inward);
+- how far aruco_max's corners, refined with cornerSubPix, are from the
+  edge-line corners, toward the tag's center (negative is inward);
 - for frames with two or more tags, the reprojection error of the multi-tag
   pose solved from each method's corners. Corners that match the tags' true
   geometry fit the layout better.
@@ -15,6 +15,10 @@ the calibration's image (refer to "Cropped cameras" in the README):
         --calibration cameras/calibrations/calibration40708556.yml \\
         --principal-point-shift 8 8 --layout 2026-official.json \\
         northstar_BL_20261024_154753_raw_iltrr_e6.mkv
+
+aruco_max must be importable (refer to aruco_max_cpp/install.sh). Where it isn't,
+--detector opencv uses OpenCV's detector with the same cornerSubPix call and
+window rule as aruco_max instead.
 """
 
 import argparse
@@ -29,7 +33,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 from pipeline.CornerRefinement import refine_corners_with_edge_lines  # noqa: E402
 
 
-def arucomax_subpix(gray, corners):
+def opencv_subpix(gray, corners):
     """cornerSubPix with aruco_max's window: half the perimeter / 106.6 px, from 1 to 5 px."""
     perimeter = sum(numpy.linalg.norm(corners[i] - corners[(i + 1) % 4]) for i in range(4))
     half = max(1, min(5, int(perimeter / 106.6)))
@@ -75,6 +79,12 @@ def main():
     parser.add_argument("--tag-size", type=float, default=0.1651, help="the black square's width in meters")
     parser.add_argument("--every", type=int, default=2, help="use every Nth frame")
     parser.add_argument("--max-frames", type=int, default=0, help="frames to read from each video (0 for all)")
+    parser.add_argument(
+        "--detector",
+        choices=("aruco_max", "opencv"),
+        default="aruco_max",
+        help="aruco_max, as Northstar runs, or OpenCV's detector with aruco_max's cornerSubPix",
+    )
     args = parser.parse_args()
 
     calibration = cv2.FileStorage(args.calibration, cv2.FILE_STORAGE_READ)
@@ -84,9 +94,27 @@ def main():
     camera_matrix[1, 2] += args.principal_point_shift[1]
     layout_json = json.load(open(args.layout))
     layout = {int(tag["ID"]): tag for tag in layout_json.get("field-tags", layout_json.get("tags", []))}
-    detector = cv2.aruco.ArucoDetector(
-        cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_APRILTAG_36h11), cv2.aruco.DetectorParameters()
-    )
+    if args.detector == "aruco_max":
+        import aruco_max
+
+        aruco_max_detector = aruco_max.ArucoMaxDetector(cv2.aruco.DICT_APRILTAG_36h11)
+
+        def detect(gray):
+            """aruco_max's corners, already refined with cornerSubPix"""
+            corners, ids = aruco_max_detector.detect(gray)
+            return [corner.reshape(4, 2) for corner in corners], [int(tag_id) for tag_id in ids]
+
+    else:
+        opencv_detector = cv2.aruco.ArucoDetector(
+            cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_APRILTAG_36h11), cv2.aruco.DetectorParameters()
+        )
+
+        def detect(gray):
+            corners, ids, _ = opencv_detector.detectMarkers(gray)
+            if ids is None:
+                return [], []
+            refined = [opencv_subpix(gray, corner.reshape(4, 2)) for corner in corners]
+            return refined, [int(tag_id) for tag_id in ids.flatten()]
 
     for path in args.videos:
         video = cv2.VideoCapture(path)
@@ -99,15 +127,14 @@ def main():
             if frame_number % args.every:
                 continue
             gray = frame if frame.ndim == 2 else cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-            corners, ids, _ = detector.detectMarkers(gray)
-            if ids is None:
+            corners, ids = detect(gray)
+            if not ids:
                 continue
             gray_float = gray.astype(numpy.float32)
             per_method, tag_ids = {"subpix": [], "edge_lines": []}, []
-            for corner, tag_id in zip(corners, ids.flatten()):
-                if int(tag_id) not in layout:
+            for subpix, tag_id in zip(corners, ids):
+                if tag_id not in layout:
                     continue
-                subpix = arucomax_subpix(gray, corner.reshape(4, 2))
                 edge = refine_corners_with_edge_lines(
                     gray_float, subpix.reshape(1, 4, 2).astype(numpy.float32), camera_matrix, distortion
                 )
