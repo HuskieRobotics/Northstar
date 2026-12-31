@@ -105,7 +105,7 @@ on the radio's DHCP lease.
 | Configure IPv4 | **Manually** |
 | IP Address | **`10.30.61.10`** |
 | Subnet Mask | `255.255.255.0` |
-| Router | `10.30.61.1` |
+| Router | *(leave blank)* |
 
 This follows the FRC `10.TE.AM.x` convention for team 3061: the radio is `.1`, the roboRIO is `.2`,
 and `.10` sits below the radio's DHCP pool so it cannot collide with a leased address.
@@ -113,10 +113,18 @@ and `.10` sits below the radio's DHCP pool so it cannot collide with a leased ad
 Wire it to the robot radio or the onboard switch — this is the interface the roboRIO is reached on,
 not Wi-Fi.
 
+**Leave Router blank** so the Mac can use Wi-Fi for the internet while it is wired to the robot.
+macOS sends anything that isn't on a local subnet to the router of its highest-priority network, and
+with `10.30.61.1` filled in that can be the radio, which has no internet. Without it, Ethernet
+carries only `10.30.61.x` traffic, which is everything Northstar talks to. Turn Wi-Fi off for
+competition: FRC rules don't allow wireless devices on the robot other than the radio.
+
 Verify once the robot is powered:
 
 ```bash
 ping -c 3 10.30.61.2         # the roboRIO
+route -n get 10.30.61.2      # interface: the Ethernet port (usually en0)
+route -n get default         # interface: Wi-Fi when it's on; an error when it's off
 ```
 
 The dashboard is then at **`http://10.30.61.10:5800`**, and each camera's debug stream at
@@ -152,13 +160,20 @@ The dashboard is then at **`http://10.30.61.10:5800`**, and each camera's debug 
 
 ### 4. Performance and noise reduction
 
+**First give Terminal Full Disk Access:** **System Settings → Privacy & Security → Full Disk
+Access**, add **Terminal**, then quit and reopen Terminal. The two `com.apple.universalaccess` lines
+below need it, because macOS lets only an app with Full Disk Access write that domain. Without it
+they fail with `Could not write domain com.apple.universalaccess; exiting`. On macOS 15, step 3's
+grant to `/bin/bash` doesn't cover this: commands typed in Terminal run with Terminal's permissions.
+(On macOS 26.2, step 3 already added Terminal.)
+
 ```bash
 sudo pmset -a sleep 0 displaysleep 0 disksleep 0
 sudo mdutil -i off -a                       # disable Spotlight indexing
 defaults write com.apple.Accessibility DifferentiateWithoutColor -int 1
 defaults write com.apple.Accessibility ReduceMotionEnabled -int 1
-defaults write com.apple.universalaccess reduceMotion -int 1
-defaults write com.apple.universalaccess reduceTransparency -int 1
+defaults write com.apple.universalaccess reduceMotion -int 1         # needs Full Disk Access
+defaults write com.apple.universalaccess reduceTransparency -int 1   # needs Full Disk Access
 ```
 
 Also disable the screensaver.

@@ -249,11 +249,13 @@ network:
     enp86s0:                 # replace with the real interface name
       dhcp4: false
       addresses: [10.30.61.10/24]
-      routes:
-        - to: default
-          via: 10.30.61.1
       optional: true         # don't block boot if the radio isn't up yet
 ```
+
+There's no default route (`routes:` / `via: 10.30.61.1`), for the same reason the Mac leaves Router
+blank: the radio has no internet, and everything Northstar talks to is on `10.30.61.0/24`. A default
+route through the radio would only send internet traffic to it and keep any other network from
+providing internet.
 
 ```bash
 sudo chmod 600 /etc/netplan/01-robot.yaml
