@@ -218,6 +218,10 @@ cd ~/Northstar/ns-iokit-ctl && mkdir -p build && cd build && cmake .. && make
 cd ~/Northstar/aruco_max_cpp && ./install.sh
 ```
 
+`ns-iokit-ctl/build` is not in the repo. If `cmake` says its `CMakeCache.txt` was created in a
+different directory, the folder is left over from a clone that still had a build committed from
+another machine: `rm -rf ~/Northstar/ns-iokit-ctl/build` and run that line again.
+
 Verify `reenumerate` before trusting it — see [Development notes](#reenumerate).
 
 ### 7. Cameras
