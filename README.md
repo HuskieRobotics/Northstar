@@ -357,6 +357,46 @@ Treat it as a working reference, not dead code. This is also the concrete reason
 a *superset* of what any given robot runs, and why instance discovery must come from the installed
 launch agents rather than from a directory listing.
 
+### Practice robot
+
+| Instance | Location | Pipeline | Stream ports | Capture | Deployed |
+| --- | --- | --- | --- | --- | --- |
+| `configFL` | `FL` | AprilTags | 8000 / 8001 | `pylon` | ✅ |
+| `configFR` | `FR` | AprilTags | 8004 / 8005 | `pylon` | ✅ |
+| `configBL` | `BL` | AprilTags | 8006 / 8007 | `pylon` | ✅ |
+| `configBR` | `BR` | AprilTags | 8002 / 8003 | `pylon` | ❌ no camera yet |
+
+Camera assignments as last recorded:
+
+| Instance | Model | Serial | Port |
+| --- | --- | --- | --- |
+| FL | daA1920-160um | 40708542 | 0 (`0x01200000`) |
+| FR | daA1920-160um | 40777404 | 1 (`0x00200000`) |
+| BL | daA1920-160um | 40708556 | 3 (`0x02220000`) |
+| BR | — | — | — |
+
+These are the 2026 competition robot's BR, BCH and BL cameras. Install the three that have cameras:
+
+```bash
+cd ~/Northstar/cameras/robots/practice
+for c in FL FR BL; do
+  cp org.team3061.northstar.config$c.plist ~/Library/LaunchAgents/
+  launchctl load ~/Library/LaunchAgents/org.team3061.northstar.config$c.plist
+done
+```
+
+If BL's agent was already loaded from before, reboot the Mac mini afterwards so it starts with its
+new port (it used to reset port 1, which FR now uses).
+
+**Don't install `configBR` until BR has a camera.** Its launcher still re-enumerates port 3, which BL
+now uses: point `configBR.sh` at BR's port before installing it, or each of its restarts resets BL's
+camera. On a Mac mini that already has it installed, remove it:
+
+```bash
+launchctl unload ~/Library/LaunchAgents/org.team3061.northstar.configBR.plist
+rm ~/Library/LaunchAgents/org.team3061.northstar.configBR.plist
+```
+
 > **A config nothing runs gets no validation.** `configCenter.json` and both `practice/` configs had
 > drifted and were missing required keys, so they would have raised `KeyError` in
 > [`FileConfigSource.update()`](config/ConfigSource.py) before the camera was even opened. Nobody

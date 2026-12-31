@@ -18,7 +18,13 @@ exec 2> >(while IFS= read -r line || [ -n "$line" ]; do
             printf '%s %s\n' "$(date +'%Y-%m-%d %H:%M:%S')" "$line"
           done >&3)
 while [ True ];
-   do "$REPO"/reenumerate/reenumerate -v -l 0x00200000
+   do date +'%Y-%m-%d %H:%M:%S'
+   "$REPO"/reenumerate/reenumerate -v -l 0x02120000
+   sleep 1;
+   "$REPO"/reenumerate/reenumerate -v -l 0x02220000
+   sleep 1;
+   date +'%Y-%m-%d %H:%M:%S'
    nice -20 python3 __init__.py --config cameras/robots/practice/configBL.json;
+   date +'%Y-%m-%d %H:%M:%S'
    sleep 1;
 done
