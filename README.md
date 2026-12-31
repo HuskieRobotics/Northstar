@@ -238,6 +238,7 @@ Verify `reenumerate` before trusting it — see [Development notes](#reenumerate
 ### 8. Install the launch agents
 
 ```bash
+mkdir -p ~/Library/LaunchAgents       # a new account doesn't have it
 cp ~/Northstar/cameras/robots/competition/org.team3061.northstar.*.plist ~/Library/LaunchAgents/
 launchctl load ~/Library/LaunchAgents/org.team3061.northstar.<name>.plist
 ```
@@ -378,6 +379,7 @@ Camera assignments as last recorded:
 These are the 2026 competition robot's BR, BCH and BL cameras. Install the three that have cameras:
 
 ```bash
+mkdir -p ~/Library/LaunchAgents       # a new account doesn't have it
 cd ~/Northstar/cameras/robots/practice
 for c in FL FR BL; do
   cp org.team3061.northstar.config$c.plist ~/Library/LaunchAgents/

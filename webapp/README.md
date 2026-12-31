@@ -107,6 +107,7 @@ All optional; the defaults suit the Mac mini.
 brew install darrylmorley/whatcable/whatcable-cli    # optional
 npm ci && npm run build
 
+mkdir -p ~/Library/LaunchAgents       # a new account doesn't have it
 cp deploy/org.team3061.northstar.webapp.plist ~/Library/LaunchAgents/
 launchctl load ~/Library/LaunchAgents/org.team3061.northstar.webapp.plist
 ```
