@@ -25,6 +25,8 @@ AGPL-3.0 licence, alongside their licence file.
 - [Reference](#reference) — ports, cameras, robot configurations
 - [Running against a robot simulation](#running-against-a-robot-simulation) — simulated cameras
   drawn from the simulated robot's pose
+- [Testing at home with the test platform](#testing-at-home-with-the-test-platform) — real cameras,
+  with the robot code simulated on a laptop
 - [Development notes](#development-notes) — the things that were hard to work out
 - [Calibration](#calibration) — the target, the capture strategy, producing the intrinsics
 - [History](#history) — superseded configurations, kept for context
@@ -517,6 +519,51 @@ does, in place of `aruco_max`:
   own timestamps, to within the 5 ms checked. That held when the robot's loop time arrived before
   its pose in half the loops, as it can from AdvantageKit. BCL's median was 22 mm while driving and
   52 mm stopped, where it saw only a distant tag and an oblique one.
+
+---
+
+## Testing at home with the test platform
+
+3061-lib's `ROBOT_NORTHSTAR_TEST_PLATFORM` has the practice bot's cameras (FL, FR and BL) and no
+drivetrain. Run it in the robot simulation on a laptop, and the practice Mac mini, with those cameras
+on a bench, runs Northstar's practice configs against it as it would against the robot: real
+cameras and detection, with the robot code receiving the observations. Put the laptop and the Mac
+mini on the same network.
+
+1. **On the laptop**, in 3061-lib, set `ROBOT` to `ROBOT_NORTHSTAR_TEST_PLATFORM` in
+   `Constants.java`, leave `SIMULATE_WITH_NORTHSTAR` false, and start the simulation. If macOS asks
+   whether `java` may accept incoming connections, allow it: the Mac mini connects to the laptop.
+   Note the laptop's address (`ipconfig getifaddr en0` on a Mac). A home router may give it a
+   different one another day.
+2. **Point the Northstar instances at the laptop.** On the Mac mini, set `server_ip` to the laptop's
+   address in `configFL.json`, `configFR.json` and `configBL.json` in `cameras/robots/practice/`. An
+   instance reads its config only when it starts, so restart each:
+
+   ```bash
+   for c in FL FR BL; do launchctl kickstart -k gui/$(id -u)/org.team3061.northstar.config$c; done
+   ```
+
+   Each restarts once more when the robot code first sends it its camera settings, which is
+   expected.
+3. **Point the dashboard at the laptop.** It uses `NORTHSTAR_NT_SERVER`, not the configs:
+
+   ```bash
+   launchctl setenv NORTHSTAR_NT_SERVER <laptop's address>
+   launchctl kickstart -k gui/$(id -u)/org.team3061.northstar.webapp
+   ```
+
+   Without this it still runs, but everything it reads from NetworkTables shows as unreachable.
+
+**Before the Mac mini goes back on the robot, put the configs back.** The `server_ip` edits stay until
+you do, and an instance pointed at the laptop starts cleanly on the robot and connects to nothing.
+This discards any other changes to those three files:
+
+```bash
+cd ~/Northstar && git restore cameras/robots/practice/config{FL,FR,BL}.json
+```
+
+The dashboard's setting lasts only until the Mac mini restarts. To undo it sooner, run
+`launchctl unsetenv NORTHSTAR_NT_SERVER` and the same `kickstart` line.
 
 ---
 
