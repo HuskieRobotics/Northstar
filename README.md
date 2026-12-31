@@ -25,6 +25,8 @@ AGPL-3.0 licence, alongside their licence file.
 - [Reference](#reference) — ports, cameras, robot configurations
 - [Running against a robot simulation](#running-against-a-robot-simulation) — simulated cameras
   drawn from the simulated robot's pose
+- [Testing at home with the test platform](#testing-at-home-with-the-test-platform) — real cameras,
+  with the robot code simulated on a laptop
 - [Development notes](#development-notes) — the things that were hard to work out
 - [Calibration](#calibration) — the target, the capture strategy, producing the intrinsics
 - [History](#history) — superseded configurations, kept for context
@@ -238,6 +240,7 @@ Verify `reenumerate` before trusting it — see [Development notes](#reenumerate
 ### 8. Install the launch agents
 
 ```bash
+mkdir -p ~/Library/LaunchAgents       # a new account doesn't have it
 cp ~/Northstar/cameras/robots/competition/org.team3061.northstar.*.plist ~/Library/LaunchAgents/
 launchctl load ~/Library/LaunchAgents/org.team3061.northstar.<name>.plist
 ```
@@ -357,6 +360,47 @@ Treat it as a working reference, not dead code. This is also the concrete reason
 a *superset* of what any given robot runs, and why instance discovery must come from the installed
 launch agents rather than from a directory listing.
 
+### Practice robot
+
+| Instance | Location | Pipeline | Stream ports | Capture | Deployed |
+| --- | --- | --- | --- | --- | --- |
+| `configFL` | `FL` | AprilTags | 8000 / 8001 | `pylon` | ✅ |
+| `configFR` | `FR` | AprilTags | 8004 / 8005 | `pylon` | ✅ |
+| `configBL` | `BL` | AprilTags | 8006 / 8007 | `pylon` | ✅ |
+| `configBR` | `BR` | AprilTags | 8002 / 8003 | `pylon` | ❌ no camera yet |
+
+Camera assignments as last recorded:
+
+| Instance | Model | Serial | Port |
+| --- | --- | --- | --- |
+| FL | daA1920-160um | 40708542 | 0 (`0x01200000`) |
+| FR | daA1920-160um | 40777404 | 1 (`0x00200000`) |
+| BL | daA1920-160um | 40708556 | 3 (`0x02220000`) |
+| BR | — | — | — |
+
+These are the 2026 competition robot's BR, BCH and BL cameras. Install the three that have cameras:
+
+```bash
+mkdir -p ~/Library/LaunchAgents       # a new account doesn't have it
+cd ~/Northstar/cameras/robots/practice
+for c in FL FR BL; do
+  cp org.team3061.northstar.config$c.plist ~/Library/LaunchAgents/
+  launchctl load ~/Library/LaunchAgents/org.team3061.northstar.config$c.plist
+done
+```
+
+If BL's agent was already loaded from before, reboot the Mac mini afterwards so it starts with its
+new port (it used to reset port 1, which FR now uses).
+
+**Don't install `configBR` until BR has a camera.** Its launcher still re-enumerates port 3, which BL
+now uses: point `configBR.sh` at BR's port before installing it, or each of its restarts resets BL's
+camera. On a Mac mini that already has it installed, remove it:
+
+```bash
+launchctl unload ~/Library/LaunchAgents/org.team3061.northstar.configBR.plist
+rm ~/Library/LaunchAgents/org.team3061.northstar.configBR.plist
+```
+
 > **A config nothing runs gets no validation.** `configCenter.json` and both `practice/` configs had
 > drifted and were missing required keys, so they would have raised `KeyError` in
 > [`FileConfigSource.update()`](config/ConfigSource.py) before the camera was even opened. Nobody
@@ -475,6 +519,51 @@ does, in place of `aruco_max`:
   own timestamps, to within the 5 ms checked. That held when the robot's loop time arrived before
   its pose in half the loops, as it can from AdvantageKit. BCL's median was 22 mm while driving and
   52 mm stopped, where it saw only a distant tag and an oblique one.
+
+---
+
+## Testing at home with the test platform
+
+3061-lib's `ROBOT_NORTHSTAR_TEST_PLATFORM` has the practice bot's cameras (FL, FR and BL) and no
+drivetrain. Run it in the robot simulation on a laptop, and the practice Mac mini, with those cameras
+on a bench, runs Northstar's practice configs against it as it would against the robot: real
+cameras and detection, with the robot code receiving the observations. Put the laptop and the Mac
+mini on the same network.
+
+1. **On the laptop**, in 3061-lib, set `ROBOT` to `ROBOT_NORTHSTAR_TEST_PLATFORM` in
+   `Constants.java`, leave `SIMULATE_WITH_NORTHSTAR` false, and start the simulation. If macOS asks
+   whether `java` may accept incoming connections, allow it: the Mac mini connects to the laptop.
+   Note the laptop's address (`ipconfig getifaddr en0` on a Mac). A home router may give it a
+   different one another day.
+2. **Point the Northstar instances at the laptop.** On the Mac mini, set `server_ip` to the laptop's
+   address in `configFL.json`, `configFR.json` and `configBL.json` in `cameras/robots/practice/`. An
+   instance reads its config only when it starts, so restart each:
+
+   ```bash
+   for c in FL FR BL; do launchctl kickstart -k gui/$(id -u)/org.team3061.northstar.config$c; done
+   ```
+
+   Each restarts once more when the robot code first sends it its camera settings, which is
+   expected.
+3. **Point the dashboard at the laptop.** It uses `NORTHSTAR_NT_SERVER`, not the configs:
+
+   ```bash
+   launchctl setenv NORTHSTAR_NT_SERVER <laptop's address>
+   launchctl kickstart -k gui/$(id -u)/org.team3061.northstar.webapp
+   ```
+
+   Without this it still runs, but everything it reads from NetworkTables shows as unreachable.
+
+**Before the Mac mini goes back on the robot, put the configs back.** The `server_ip` edits stay until
+you do, and an instance pointed at the laptop starts cleanly on the robot and connects to nothing.
+This discards any other changes to those three files:
+
+```bash
+cd ~/Northstar && git restore cameras/robots/practice/config{FL,FR,BL}.json
+```
+
+The dashboard's setting lasts only until the Mac mini restarts. To undo it sooner, run
+`launchctl unsetenv NORTHSTAR_NT_SERVER` and the same `kickstart` line.
 
 ---
 
